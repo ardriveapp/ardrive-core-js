@@ -147,6 +147,8 @@ export async function deriveDriveKeyWithSigner(params: {
 	driveKeyDerivation?: string;
 	/** The v2 wallet signature, already made: the wallet isn't asked again. */
 	walletSignature?: Uint8Array;
+	/** A browser wallet's active key, already read with the signature. */
+	activePublicKey?: string;
 }): Promise<Bytes> {
 	const {
 		dataEncryptionKey,
@@ -179,7 +181,10 @@ export async function deriveDriveKeyWithSigner(params: {
 	let walletSignature: Uint8Array;
 	// A browser wallet's active key, read once: the signature and the Argon2id salt must come from the
 	// same account, even if the person switches accounts while the wallet is asked to sign.
-	const activePublicKey = isArDriveSigner(signer) ? await signer.getActivePublicKey() : undefined;
+	const browserWallet = driveSigner(signer);
+	const activePublicKey =
+		params.activePublicKey ??
+		(browserWallet && !('jwk' in browserWallet) ? await browserWallet.getActivePublicKey() : undefined);
 
 	if (driveSignatureType === 1) {
 		// v1 signature type
@@ -189,6 +194,7 @@ export async function deriveDriveKeyWithSigner(params: {
 				dataEncryptionKey,
 				driveId,
 				signer,
+				activePublicKey,
 				driveSignatureType: 2 // Use v2 for decryption
 			});
 
@@ -217,39 +223,7 @@ export async function deriveDriveKeyWithSigner(params: {
 	} else if (driveSignatureType === 2 && params.walletSignature) {
 		walletSignature = params.walletSignature;
 	} else if (driveSignatureType === 2) {
-		// v2 signature type - use DataItem signing
-		// IMPORTANT: v2 uses DataItem signing with saltLength: 0
-		// This matches the Node.js generateWalletSignatureV2() implementation
-		if (isArDriveSigner(signer)) {
-			const owner = activePublicKey!;
-
-			// Create DataItem structure matching the format expected by signDataItem
-			const dataItem = {
-				data: signInput,
-				owner: owner,
-				target: undefined,
-				anchor: undefined,
-				tags: [
-					{
-						name: 'Action',
-						value: 'Drive-Signature-V2'
-					}
-				]
-			};
-
-			// Sign with saltLength: 0
-			const signedDataItem = await signer.signDataItem(dataItem, { saltLength: 0 });
-
-			// Extract signature (skip first 2 bytes, take next 512 bytes)
-			walletSignature = new Uint8Array(signedDataItem.slice(2, 514));
-		} else {
-			// Fallback to standard Signer (for JWK-based signing using DataItem)
-			const dataItem = createData(signInput, signer, {
-				tags: [{ name: 'Action', value: 'Drive-Signature-V2' }]
-			});
-			await dataItem.sign(signer);
-			walletSignature = new Uint8Array(dataItem.rawSignature);
-		}
+		walletSignature = await driveSignatureV2WithSigner(driveId, signer, activePublicKey);
 	} else {
 		throw new Error(`Unknown signature type: ${driveSignatureType}`);
 	}
@@ -268,39 +242,77 @@ export async function deriveDriveKeyWithSigner(params: {
 	return hkdfSha256(walletSignature, info, KEY_LEN);
 }
 
-/** The wallet's v2 drive signature for [driveId]: the signature of a data item holding "drive" and the
- * drive ID's bytes, tagged `Action: Drive-Signature-V2`, RSA-PSS with salt length 0. */
-export async function driveSignatureV2WithSigner(driveId: string, signer: Signer | ArDriveSigner): Promise<Uint8Array> {
+/**
+ * The signer that makes the drive signature: a browser wallet (ArDriveSigner, or the wallet inside an
+ * ArconnectSigner, which itself signs with a random salt), or a keyfile (ArweaveSigner). Undefined for
+ * any other signer: it can't be asked for salt length 0.
+ */
+function driveSigner(signer: Signer | ArDriveSigner): ArDriveSigner | { jwk: JWKInterface } | undefined {
+	if (isArDriveSigner(signer as Signer)) {
+		return signer as ArDriveSigner;
+	}
+	const inner = (signer as { signer?: unknown }).signer;
+	if (inner && isArDriveSigner(inner as Signer)) {
+		return inner as ArDriveSigner;
+	}
+	const jwk = (signer as { jwk?: JWKInterface }).jwk;
+	return jwk ? { jwk } : undefined;
+}
+
+/**
+ * The wallet's v2 drive signature for [driveId]: the signature of a data item holding "drive" and the
+ * drive ID's bytes, tagged `Action: Drive-Signature-V2`, RSA-PSS with salt length 0, so the same wallet
+ * always makes the same signature and the same drive key.
+ *
+ * @param activePublicKey a browser wallet's active key, if already read
+ */
+export async function driveSignatureV2WithSigner(
+	driveId: string,
+	signer: Signer | ArDriveSigner,
+	activePublicKey?: string
+): Promise<Uint8Array> {
 	const driveBytes = new TextEncoder().encode('drive');
 	const uuidBytes = uuidParse(driveId);
 	const uuidArray = uuidBytes instanceof Uint8Array ? uuidBytes : new Uint8Array(uuidBytes);
 	const signInput = new Uint8Array(driveBytes.length + uuidArray.length);
 	signInput.set(driveBytes, 0);
 	signInput.set(uuidArray, driveBytes.length);
-	if (isArDriveSigner(signer)) {
-		const owner = await signer.getActivePublicKey();
-		const signed = await signer.signDataItem(
-			{
-				data: signInput,
-				owner,
-				target: undefined,
-				anchor: undefined,
-				tags: [{ name: 'Action', value: 'Drive-Signature-V2' }]
-			},
-			{ saltLength: 0 }
-		);
-		return new Uint8Array(signed.slice(2, 514));
+
+	const resolved = driveSigner(signer);
+	if (resolved && 'jwk' in resolved) {
+		return generateWalletSignatureV2(resolved.jwk, signInput);
 	}
-	const dataItem = createData(signInput, signer, { tags: [{ name: 'Action', value: 'Drive-Signature-V2' }] });
-	await dataItem.sign(signer);
-	return new Uint8Array(dataItem.rawSignature);
+	if (!resolved) {
+		throw new Error(
+			'This signer signs with a random salt, so it would make a different drive key every time. ' +
+				'Use a browser wallet (signDataItem with saltLength 0) or an ArweaveSigner for private drives.'
+		);
+	}
+	const owner = activePublicKey ?? (await resolved.getActivePublicKey());
+	const signed = await resolved.signDataItem(
+		{
+			data: signInput,
+			owner,
+			target: undefined,
+			anchor: undefined,
+			tags: [{ name: 'Action', value: 'Drive-Signature-V2' }]
+		},
+		{ saltLength: 0 }
+	);
+	// Skip the 2-byte signature type; the next 512 bytes are the signature
+	return new Uint8Array(signed.slice(2, 514));
 }
 
 /** The signer's Arweave address: SHA-256 of its public key (the RSA modulus) */
 async function signerOwnerAddress(signer: Signer | ArDriveSigner, activePublicKey?: string): Promise<string> {
-	const modulus = isArDriveSigner(signer)
-		? b64ToU8(activePublicKey ?? (await signer.getActivePublicKey()))
-		: new Uint8Array(signer.publicKey);
+	const resolved = driveSigner(signer);
+	const modulus = activePublicKey
+		? b64ToU8(activePublicKey)
+		: resolved && 'jwk' in resolved
+			? b64ToU8(resolved.jwk.n)
+			: resolved
+				? b64ToU8(await resolved.getActivePublicKey())
+				: new Uint8Array((signer as Signer).publicKey);
 	return ownerAddressFromModulus(modulus);
 }
 
@@ -331,11 +343,16 @@ export async function openDriveWithSignerPassword<T>(params: {
 	};
 
 	// One signature for both keys, so a browser wallet asks once.
+	// The active key is read once too, so the signature and the Argon2id salt come from one account.
+	const wallet = driveSigner(params.signer);
+	const activePublicKey = wallet && !('jwk' in wallet) ? await wallet.getActivePublicKey() : undefined;
 	const walletSignature =
-		signatureType === 2 ? await driveSignatureV2WithSigner(params.driveId, params.signer) : undefined;
+		signatureType === 2
+			? await driveSignatureV2WithSigner(params.driveId, params.signer, activePublicKey)
+			: undefined;
 	let hkdfKey: Bytes;
 	try {
-		hkdfKey = await deriveDriveKeyWithSigner({ ...params, walletSignature });
+		hkdfKey = await deriveDriveKeyWithSigner({ ...params, walletSignature, activePublicKey });
 	} catch (error) {
 		// A Signature-Type 1 drive's stored signature that doesn't decrypt means a wrong password.
 		if (signatureType === 1 && params.encryptedSignatureData) {
@@ -350,6 +367,7 @@ export async function openDriveWithSignerPassword<T>(params: {
 	const argonKey = await deriveDriveKeyWithSigner({
 		...params,
 		walletSignature,
+		activePublicKey,
 		driveKeyDerivation: DRIVE_KEY_ARGON2ID_V1
 	});
 	return tryKey(argonKey, DRIVE_KEY_ARGON2ID_V1);
