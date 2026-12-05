@@ -21,6 +21,7 @@ import {
 } from './arfs_builders';
 import { ArweaveAddress, DriveKey } from '../../types';
 import { DriveSignatureType } from '../../types/types';
+import { DRIVE_KEY_DERIVATION_TAG } from '../../utils/drive_key_argon2id';
 import { parseDriveSignatureType } from '../../utils/common_browser';
 import { ArFSPrivateDriveKeyless } from '../arfs_entities';
 import { GatewayAPI } from '../../utils/gateway_api';
@@ -130,6 +131,7 @@ export class ArFSPrivateDriveBuilder extends ArFSDriveBuilder<ArFSPrivateDrive> 
 	cipherIV?: CipherIV;
 
 	driveSignatureType?: DriveSignatureType;
+	driveKeyDerivation?: string;
 	private readonly driveKey: DriveKey;
 
 	constructor({
@@ -195,6 +197,9 @@ export class ArFSPrivateDriveBuilder extends ArFSDriveBuilder<ArFSPrivateDrive> 
 				case 'Signature-Type':
 					this.driveSignatureType = parseDriveSignatureType(value);
 					break;
+				case DRIVE_KEY_DERIVATION_TAG:
+					this.driveKeyDerivation = value;
+					break;
 				case gqlTagNameRecord.drivePrivacy:
 					this.drivePrivacy = value as DrivePrivacy;
 					break;
@@ -255,7 +260,8 @@ export class ArFSPrivateDriveBuilder extends ArFSDriveBuilder<ArFSPrivateDrive> 
 				this.driveSignatureType ?? DriveSignatureType.v1,
 				this.boost,
 				this.customMetaData.metaDataGqlTags,
-				this.customMetaData.metaDataJson
+				this.customMetaData.metaDataJson,
+				this.driveKeyDerivation
 			);
 		}
 
@@ -283,6 +289,7 @@ export class SafeArFSDriveBuilder extends ArFSDriveBuilder<ArFSDriveEntity> {
 	cipher?: string;
 	cipherIV?: CipherIV;
 	driveSignatureType?: DriveSignatureType;
+	driveKeyDerivation?: string;
 
 	private readonly privateKeyData: PrivateKeyData;
 
@@ -352,6 +359,9 @@ export class SafeArFSDriveBuilder extends ArFSDriveBuilder<ArFSDriveEntity> {
 					break;
 				case 'Signature-Type':
 					this.driveSignatureType = parseDriveSignatureType(value);
+					break;
+				case DRIVE_KEY_DERIVATION_TAG:
+					this.driveKeyDerivation = value;
 					break;
 				default:
 					unparsedTags.push(tag);
@@ -451,7 +461,8 @@ export class SafeArFSDriveBuilder extends ArFSDriveBuilder<ArFSDriveEntity> {
 					this.driveSignatureType ?? DriveSignatureType.v1,
 					this.boost,
 					this.customMetaData.metaDataGqlTags,
-					this.customMetaData.metaDataJson
+					this.customMetaData.metaDataJson,
+					this.driveKeyDerivation
 				);
 			}
 			return new ArFSPublicDrive(

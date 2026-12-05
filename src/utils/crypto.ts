@@ -11,6 +11,7 @@ import { EntityKey, FileKey, DriveSignatureType, DriveKey } from '../types';
 import { VersionedDriveKey } from '../types/entity_key';
 import { ArweaveSigner, JWKInterface, createData, getCryptoDriver } from '@dha-team/arbundles';
 import { EntityDecryptionError } from '../types/exceptions';
+import { DRIVE_KEY_ARGON2ID_V1, deriveArgon2idDriveKeyBytes, ownerAddressFromModulus } from './drive_key_argon2id';
 
 const keyByteLength = 32;
 const algo = 'aes-256-gcm'; // crypto library does not accept this in uppercase. So gotta keep using aes-256-gcm
@@ -140,6 +141,11 @@ export interface DeriveDriveKeyParams {
 		cipherIV: string;
 		encryptedData: Buffer;
 	};
+	/**
+	 * `argon2id-v1` (ArFS 0.16) stretches the password with Argon2id before it is mixed with the v2 wallet
+	 * signature. Needs `DriveSignatureType.v2`. Absent means the original HKDF derivation.
+	 */
+	driveKeyDerivation?: string;
 }
 
 // Backwards compatibility overload pre ArFS v0.15
@@ -178,8 +184,15 @@ export async function deriveDriveKey(
 		driveId: paramDriveId,
 		walletPrivateKey: paramWalletPrivateKey,
 		driveSignatureType = DriveSignatureType.v1,
-		encryptedSignatureData
+		encryptedSignatureData,
+		driveKeyDerivation
 	} = params;
+	if (driveKeyDerivation !== undefined && driveKeyDerivation !== DRIVE_KEY_ARGON2ID_V1) {
+		throw new Error(`Unknown drive key derivation: ${driveKeyDerivation}`);
+	}
+	if (driveKeyDerivation === DRIVE_KEY_ARGON2ID_V1 && driveSignatureType !== DriveSignatureType.v2) {
+		throw new Error(`Drive key derivation ${DRIVE_KEY_ARGON2ID_V1} needs a v2 drive signature`);
+	}
 	const driveIdBytes: Buffer = Buffer.from(parse(paramDriveId) as Uint8Array); // The UUID of the driveId is the SALT used for the drive key
 	const driveBuffer: Buffer = Buffer.from(utf8.encode('drive'));
 	const signingKey: Buffer = Buffer.concat([driveBuffer, driveIdBytes]);
@@ -208,6 +221,19 @@ export async function deriveDriveKey(
 		walletSignature = await generateWalletSignatureV2(JSON.parse(paramWalletPrivateKey), signingKey);
 	} else {
 		throw new Error(`Unknown signature type: ${driveSignatureType}`);
+	}
+
+	if (driveKeyDerivation === DRIVE_KEY_ARGON2ID_V1) {
+		const ownerAddress = ownerAddressFromModulus(
+			Buffer.from(JSON.parse(paramWalletPrivateKey).n.replace(/-/g, '+').replace(/_/g, '/'), 'base64')
+		);
+		const argonKey = await deriveArgon2idDriveKeyBytes({
+			password: dataEncryptionKey as string,
+			ownerAddress,
+			driveId: paramDriveId,
+			walletSignature
+		});
+		return new VersionedDriveKey(Buffer.from(argonKey), driveSignatureType, DRIVE_KEY_ARGON2ID_V1);
 	}
 
 	const info: string = utf8.encode(dataEncryptionKey as string);

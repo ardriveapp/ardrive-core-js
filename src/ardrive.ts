@@ -1,3 +1,4 @@
+import { withDriveKeyDerivation } from './types/entity_key';
 import { ArDriveAnonymous } from './ardrive_anonymous';
 import {
 	ArFSPrivateDrive,
@@ -1470,7 +1471,11 @@ export class ArDrive extends ArDriveAnonymous {
 					drive.driveAuthMode,
 					drive.cipher,
 					drive.cipherIV,
-					drive.driveSignatureType
+					drive.driveSignatureType,
+					undefined,
+					undefined,
+					undefined,
+					drive.driveKeyDerivation
 				);
 	}
 
@@ -1634,6 +1639,25 @@ export class ArDrive extends ArDriveAnonymous {
 
 	async assertValidPassword(password: string): Promise<void> {
 		await this.arFsDao.assertValidPassword(password);
+	}
+
+	/**
+	 * The right key for a private drive and a password, whichever way the drive's key was made (the original
+	 * HKDF key, or ArFS 0.16 `argon2id-v1`). Fetches the drive's metadata to tell. Use this instead of deriving
+	 * a key up front with `deriveDriveKey`, which only knows one derivation.
+	 *
+	 * @throws when the password is wrong
+	 */
+	async getPrivateDriveKey({
+		driveId,
+		password,
+		owner
+	}: {
+		driveId: DriveID;
+		password: string;
+		owner?: ArweaveAddress;
+	}): Promise<DriveKey> {
+		return this.arFsDao.getPrivateDriveKey(driveId, password, owner ?? (await this.getOwnerAddress()));
 	}
 
 	async downloadPrivateFile({
@@ -2233,7 +2257,7 @@ export class ArDrive extends ArDriveAnonymous {
 		const driveMetadataTxDataStub = await ArFSPrivateDriveTransactionData.from(
 			newName,
 			drive.rootFolderId,
-			driveKey,
+			withDriveKeyDerivation(driveKey, drive.driveKeyDerivation),
 			drive.customMetaDataJson
 		);
 

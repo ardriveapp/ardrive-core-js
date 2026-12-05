@@ -26,6 +26,7 @@ import { TurboUploadDataItemResponse } from '@ardrive/turbo-sdk';
 import {
 	DriveID,
 	ArweaveAddress,
+	TxID,
 	DriveSignatureInfo,
 	DriveSignatureType,
 	FolderID,
@@ -36,6 +37,8 @@ import {
 } from '../types';
 import { buildQuery, DESCENDING_ORDER } from '../utils/query';
 import { parseDriveSignatureType } from '../utils/common_browser';
+import { driveDecrypt } from '../utils/crypto';
+import { openDriveWithSignerPassword } from './crypto_web';
 import {
 	ArFSPrivateDrive,
 	ArFSPrivateFolder,
@@ -205,6 +208,58 @@ export class ArFSDAOAuthenticatedWeb extends ArFSDAOAuthenticatedBase {
 			driveSignatureType,
 			encryptedSignatureData
 		};
+	}
+
+	/**
+	 * The right key for a private drive and a password: fetches the drive's metadata and tries each key the
+	 * password can make (the original HKDF key, then ArFS 0.16 `argon2id-v1` for Signature-Type 2 drives) until
+	 * one decrypts it. The `Drive-Key-Derivation` tag is only a hint and is not required.
+	 *
+	 * @throws when the password is wrong, or (DrivePasswordHashError) when Argon2id could not run
+	 */
+	async getPrivateDriveKey(driveId: DriveID, password: string, owner: ArweaveAddress): Promise<DriveKey> {
+		const driveTransactions = await this.gatewayApi.gqlRequest(
+			buildQuery({
+				tags: [
+					{ name: 'Drive-Id', value: `${driveId}` },
+					{ name: 'Entity-Type', value: 'drive' }
+				],
+				owner,
+				sort: DESCENDING_ORDER
+			})
+		);
+		if (!driveTransactions.edges || driveTransactions.edges.length === 0) {
+			throw new Error(`No drive found with ID ${driveId} for owner ${owner}`);
+		}
+		const { node } = driveTransactions.edges[0];
+		const tag = (name: string) => node.tags.find((t) => t.name === name)?.value;
+		if (tag(gqlTagNameRecord.drivePrivacy) === 'public') {
+			throw new Error('Drive is public');
+		}
+		const cipherIV = tag(gqlTagNameRecord.cipherIv);
+		if (!cipherIV) {
+			throw new Error('Target private drive has no "Cipher-IV" tag!');
+		}
+		const cipher = tag('Cipher') ?? undefined;
+
+		const signatureInfo = await this.getDriveSignatureInfo(driveId, owner);
+		const data = await this.gatewayApi.getTxData(TxID(node.id));
+
+		const opened = await openDriveWithSignerPassword({
+			dataEncryptionKey: password,
+			driveId: `${driveId}`,
+			signer: this.signer,
+			driveSignatureType: signatureInfo.driveSignatureType,
+			encryptedSignatureData: signatureInfo.encryptedSignatureData,
+			attempt: async (key) => {
+				await driveDecrypt(cipherIV, key, data, cipher);
+				return true;
+			}
+		});
+		if (!opened) {
+			throw new Error('Incorrect password: it could not decrypt the target private drive!');
+		}
+		return opened.driveKey;
 	}
 
 	/**

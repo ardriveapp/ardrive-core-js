@@ -5,6 +5,31 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- **ArFS 0.16 `argon2id-v1` private drive keys.** The password is stretched with Argon2id
+  (`m = 65536 KiB`, `t = 3`, `p = 1`, salted by the owner's address) before it is mixed with the
+  v2 drive signature; the drive entity carries `Drive-Key-Derivation: argon2id-v1`. Argon2id comes
+  from `@noble/hashes` (no new dependency, works on every supported Node version and in the web
+  build). One hash runs per password and owner per process, kept in memory only.
+- **Reading:** `PrivateKeyData` tries the original HKDF key first, then `argon2id-v1`, for Signature-Type 2
+  drives before it concludes a password is wrong. The tag is only a hint, so a drive that lost it on a
+  rename still opens. An old drive opened with its right password never runs Argon2id.
+- `ArDrive.getPrivateDriveKey({ driveId, password })` (and `ArDriveWeb.getPrivateDriveKey`) fetch the
+  drive's metadata and return the key that opens it, whichever way it was made.
+  Use it instead of deriving a key up front with `deriveDriveKey`, which knows one derivation per call.
+- `deriveDriveKey` takes `driveKeyDerivation: 'argon2id-v1'`; drive entities expose `driveKeyDerivation`.
+- Renaming a drive keeps its `Drive-Key-Derivation` tag.
+
+### Changed
+
+- `PrivateDriveKeyData.from` takes `{ driveKeyDerivation: 'argon2id-v1' }` to make the new key (web
+  and Node). The default stays `hkdf` until ArDrive web 3.0, which reads `argon2id-v1`, is in
+  production. With `argon2id-v1`, if Argon2id cannot run, creation fails; it never falls back.
+  Entities are still tagged `ArFS: 0.15`.
+
 ## [5.1.1] - 2026-10-29
 
 ### Fixed

@@ -4,6 +4,7 @@
  * Subclasses implement platform-specific upload mechanisms (V2 transactions vs Turbo DataItems)
  */
 
+import { withDriveKeyDerivation } from '../types/entity_key';
 import { v4 as uuidv4 } from 'uuid';
 import { DataItem, bundleAndSignData, createData } from '@dha-team/arbundles';
 import type Arweave from 'arweave';
@@ -646,7 +647,12 @@ export abstract class ArFSDAOAuthenticatedBase extends ArFSDAOAnonymous {
 	> {
 		const objectMetaData = new ArFSPrivateDriveMetaDataPrototype(
 			drive.driveId,
-			await ArFSPrivateDriveTransactionData.from(newName, drive.rootFolderId, driveKey, drive.customMetaDataJson),
+			await ArFSPrivateDriveTransactionData.from(
+				newName,
+				drive.rootFolderId,
+				withDriveKeyDerivation(driveKey, drive.driveKeyDerivation),
+				drive.customMetaDataJson
+			),
 			drive.customMetaDataGqlTags
 		);
 

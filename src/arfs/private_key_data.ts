@@ -1,4 +1,5 @@
-import { deriveDriveKey, driveDecrypt } from '../utils/crypto';
+import { driveDecrypt } from '../utils/crypto';
+import { openDriveWithPassword } from './drive_key_candidates';
 import { BufferToString } from '../utils/common_browser';
 import { CipherIV, DriveID, DriveKey, DriveSignatureType, EntityMetaDataTransactionData } from '../types';
 import { JWKWallet } from '../jwk_wallet';
@@ -72,23 +73,20 @@ export class PrivateKeyData {
 			}
 		}
 
-		// Finally, if we have a password and a wallet, we can derive a drive key and try it
+		// Finally, if we have a password and a wallet, derive the drive key and try it: the original HKDF key
+		// first, then (for v2 signature drives) the ArFS 0.16 argon2id-v1 key
 		if (this.password && this.wallet) {
-			const derivedDriveKey: DriveKey = await deriveDriveKey({
-				dataEncryptionKey: this.password!,
-				driveId: `${driveId}`,
-				walletPrivateKey: JSON.stringify(this.wallet!.getPrivateKey()),
-				driveSignatureType: driveSignatureType ?? DriveSignatureType.v1
+			const opened = await openDriveWithPassword({
+				password: this.password,
+				wallet: this.wallet,
+				driveId,
+				driveSignatureType: driveSignatureType ?? DriveSignatureType.v1,
+				attempt: (key) => this.decryptToJson<T>(cipherIV, dataBuffer, key)
 			});
-			try {
-				const decryptedDriveJSON = await this.decryptToJson<T>(cipherIV, dataBuffer, derivedDriveKey);
-
+			if (opened) {
 				// Correct key, add this pair to the cache
-				this.driveKeyCache[`${driveId}`] = derivedDriveKey;
-
-				return decryptedDriveJSON;
-			} catch (error) {
-				// Wrong key, continue
+				this.driveKeyCache[`${driveId}`] = opened.driveKey;
+				return opened.result;
 			}
 		}
 
