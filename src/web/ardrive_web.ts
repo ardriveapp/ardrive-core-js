@@ -6,10 +6,9 @@ import type { DataItem, Signer } from '@dha-team/arbundles';
 import { ArweaveSigner, ArconnectSigner, createData } from '@dha-team/arbundles';
 import { v4 as uuidv4 } from 'uuid';
 import type { WebFileToUpload } from './arfs_file_wrapper_web';
-import { deriveDriveKeyWithSigner, deriveFileKey, aesGcmEncrypt } from './crypto_web';
+import { deriveFileKey, aesGcmEncrypt } from './crypto_web';
 import { ArFSManifestToUpload } from '../arfs/arfs_file_wrapper';
 import { DriveID, FolderID, FileID, ArweaveAddress, DriveSignatureInfo, DriveKey, EID } from '../types';
-import { EntityKey } from '../types/entity_key';
 import {
 	ArFSPrivateDrive,
 	ArFSPrivateFolder,
@@ -625,6 +624,27 @@ export class ArDriveWeb extends ArDriveAnonymous {
 	}
 
 	/**
+	 * The right key for a private drive and a password, whichever way the drive's key was made (the original
+	 * HKDF key, or ArFS 0.16 `argon2id-v1`). Fetches the drive's metadata to tell.
+	 *
+	 * @throws when the password is wrong
+	 */
+	async getPrivateDriveKey({
+		driveId,
+		password,
+		owner
+	}: {
+		driveId: DriveID;
+		password: string;
+		owner?: ArweaveAddress;
+	}): Promise<DriveKey> {
+		if (!owner) {
+			owner = await this.getOwnerAddress();
+		}
+		return (this.arFsDao as ArFSDAOAuthenticatedWeb).getPrivateDriveKey(driveId, password, owner);
+	}
+
+	/**
 	 * Get private drive with password-based key derivation
 	 * The drive key is automatically derived from the password and signer
 	 *
@@ -646,19 +666,8 @@ export class ArDriveWeb extends ArDriveAnonymous {
 			owner = await this.getOwnerAddress();
 		}
 
-		// Get signature info
-		const signatureInfo = await this.getDriveSignatureInfo({ driveId, owner });
-
-		// Derive drive key using signer
-		const driveKeyBytes = await deriveDriveKeyWithSigner({
-			dataEncryptionKey: password,
-			driveId: driveId.toString(),
-			signer: this.signer,
-			driveSignatureType: signatureInfo.driveSignatureType,
-			encryptedSignatureData: signatureInfo.encryptedSignatureData
-		});
-
-		const driveKey = new EntityKey(Buffer.from(driveKeyBytes));
+		// The key the password makes for this drive (HKDF, or ArFS 0.16 argon2id-v1)
+		const driveKey = await this.getPrivateDriveKey({ driveId, password, owner });
 
 		// Get private drive
 		return (this.arFsDao as ArFSDAOAuthenticatedWeb).getPrivateDrive(driveId, driveKey, owner);

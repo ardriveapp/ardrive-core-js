@@ -205,15 +205,21 @@ import {
 import { assertDataRootsMatch, rePrepareV2Tx } from '../utils/arfsdao_utils';
 import { TurboUploadDataItemResponse } from '@ardrive/turbo-sdk';
 import { ArFSDataToUpload, ArFSFolderToUpload } from './arfs_file_wrapper';
-import { DriveKey } from '../types/entity_key';
+import { DriveKey, withDriveKeyDerivation } from '../types/entity_key';
 import { DrivePrivacy } from '../types/type_guards';
 import { DriveSignatureInfo, DriveSignatureType } from '../types/types';
 import { errorMessage } from '../utils/error_message';
 import { parseDriveSignatureType } from '../utils/common_browser';
+import { openDriveWithPassword } from './drive_key_candidates';
+import { DRIVE_KEY_ARGON2ID_V1 } from '../utils/drive_key_argon2id';
 import { EntityDecryptionError, InvalidFileStateException } from '../types/exceptions';
 import { privateEntitiesFromContents } from '../drive_state/drive_state_entities';
 import { BuiltDriveState, buildDriveState } from '../drive_state/drive_state_builder';
 import { ArFSDriveStatePrototype } from '../drive_state/drive_state_prototype';
+
+/** How the key of a new private drive is made: ArFS 0.16 `argon2id-v1`, or the original `hkdf` */
+export type NewDriveKeyDerivation = typeof DRIVE_KEY_ARGON2ID_V1 | 'hkdf';
+export const DEFAULT_NEW_DRIVE_KEY_DERIVATION: NewDriveKeyDerivation = DRIVE_KEY_ARGON2ID_V1;
 
 /** Utility class for holding the driveId and driveKey of a new drive */
 export class PrivateDriveKeyData {
@@ -222,13 +228,27 @@ export class PrivateDriveKeyData {
 		readonly driveKey: DriveKey
 	) {}
 
-	static async from(drivePassword: string, privateKey: JWKInterface): Promise<PrivateDriveKeyData> {
+	/**
+	 * Makes a new drive ID and the key for it.
+	 *
+	 * @param options.driveKeyDerivation how the key is made. Defaults to `argon2id-v1` (ArFS 0.16: the password is
+	 * stretched with Argon2id first, and the drive entity carries `Drive-Key-Derivation: argon2id-v1`). Pass
+	 * `'hkdf'` for the original derivation, which every ArDrive version can read. If Argon2id cannot run this
+	 * throws; it never falls back to the original derivation.
+	 */
+	static async from(
+		drivePassword: string,
+		privateKey: JWKInterface,
+		options: { driveKeyDerivation?: NewDriveKeyDerivation } = {}
+	): Promise<PrivateDriveKeyData> {
 		const driveId = uuidv4();
+		const derivation = options.driveKeyDerivation ?? DEFAULT_NEW_DRIVE_KEY_DERIVATION;
 		const driveKey = await deriveDriveKey({
 			dataEncryptionKey: drivePassword,
 			driveId,
 			walletPrivateKey: JSON.stringify(privateKey),
-			driveSignatureType: DriveSignatureType.v2
+			driveSignatureType: DriveSignatureType.v2,
+			driveKeyDerivation: derivation === 'hkdf' ? undefined : derivation
 		});
 		return new PrivateDriveKeyData(EID(driveId), driveKey);
 	}
@@ -2259,6 +2279,64 @@ export class ArFSDAO extends ArFSDAOAnonymous implements IArFSDAO {
 		return entitiesWithPath;
 	}
 
+	/**
+	 * The right key for a private drive and a password: fetches the drive's metadata and tries each key the
+	 * password can make (the original HKDF key, then ArFS 0.16 `argon2id-v1` for Signature-Type 2 drives) until
+	 * one decrypts it. The `Drive-Key-Derivation` tag is only a hint and is not required. Pass the result as the
+	 * `driveKey` of any private drive operation; it carries the drive's key derivation so renames keep the tag.
+	 *
+	 * @throws when the password is wrong, or (DrivePasswordHashError) when Argon2id could not run
+	 */
+	async getPrivateDriveKey(driveId: DriveID, password: string, owner?: ArweaveAddress): Promise<DriveKey> {
+		if (!this.wallet) {
+			throw new Error('Wallet is required to derive a drive key from a password');
+		}
+		const wallet = this.wallet as JWKWallet;
+		owner = owner ?? (await wallet.getAddress());
+
+		const driveTransactions = await this.gatewayApi.gqlRequest(
+			buildQuery({
+				tags: [
+					{ name: 'Drive-Id', value: `${driveId}` },
+					{ name: 'Entity-Type', value: 'drive' }
+				],
+				owner,
+				sort: DESCENDING_ORDER
+			})
+		);
+		assertDriveEdgesFound(driveId, driveTransactions.edges);
+
+		const { node } = driveTransactions.edges[0];
+		const tag = (name: string) => node.tags.find((t) => t.name === name)?.value;
+		if (tag(gqlTagNameRecord.drivePrivacy) === 'public') {
+			throw new Error('Drive is public');
+		}
+		const cipherIV = tag(gqlTagNameRecord.cipherIv);
+		if (!cipherIV) {
+			throw new Error('Target private drive has no "Cipher-IV" tag!');
+		}
+		const cipher = tag('Cipher') ?? undefined;
+
+		const signatureInfo = await this.getDriveSignatureInfo(driveId, owner);
+		const data = await this.gatewayApi.getTxData(TxID(node.id));
+
+		const opened = await openDriveWithPassword({
+			password,
+			wallet,
+			driveId,
+			driveSignatureType: signatureInfo.driveSignatureType,
+			encryptedSignatureData: signatureInfo.encryptedSignatureData,
+			attempt: async (key) => {
+				await driveDecrypt(cipherIV, key, data, cipher);
+				return true;
+			}
+		});
+		if (!opened) {
+			throw new Error('Incorrect password: it could not decrypt the target private drive!');
+		}
+		return opened.driveKey;
+	}
+
 	async assertValidPassword(password: string): Promise<void> {
 		if (!this.wallet) {
 			throw new Error('Wallet is required for password validation');
@@ -2728,7 +2806,12 @@ export class ArFSDAO extends ArFSDAOAnonymous implements IArFSDAO {
 	}: ArFSRenamePrivateDriveParams): Promise<ArFSRenamePrivateDriveResult> {
 		const objectMetaData = new ArFSPrivateDriveMetaDataPrototype(
 			drive.driveId,
-			await ArFSPrivateDriveTransactionData.from(newName, drive.rootFolderId, driveKey, drive.customMetaDataJson),
+			await ArFSPrivateDriveTransactionData.from(
+				newName,
+				drive.rootFolderId,
+				withDriveKeyDerivation(driveKey, drive.driveKeyDerivation),
+				drive.customMetaDataJson
+			),
 			drive.customMetaDataGqlTags
 		);
 

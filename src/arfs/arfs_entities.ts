@@ -141,7 +141,9 @@ export class ArFSPrivateDrive extends ArFSEntity implements ArFSDriveEntity {
 		readonly driveSignatureType: DriveSignatureType = DriveSignatureType.v1,
 		readonly boost?: FeeMultiple,
 		customMetaDataGqlTags?: CustomMetaDataGqlTags,
-		customMetaDataJson?: CustomMetaDataJsonFields
+		customMetaDataJson?: CustomMetaDataJsonFields,
+		/** The drive entity's `Drive-Key-Derivation` tag (ArFS 0.16), e.g. `argon2id-v1`, when it has one */
+		readonly driveKeyDerivation?: string
 	) {
 		super(
 			appName,
@@ -181,7 +183,8 @@ export class ArFSPrivateDriveKeyless extends ArFSPrivateDrive {
 		driveSignatureType: DriveSignatureType = DriveSignatureType.v1,
 		readonly boost?: FeeMultiple,
 		customMetaDataGqlTags?: CustomMetaDataGqlTags,
-		customMetaDataJson?: CustomMetaDataJsonFields
+		customMetaDataJson?: CustomMetaDataJsonFields,
+		driveKeyDerivation?: string
 	) {
 		super(
 			appName,
@@ -202,7 +205,8 @@ export class ArFSPrivateDriveKeyless extends ArFSPrivateDrive {
 			driveSignatureType,
 			boost,
 			customMetaDataGqlTags,
-			customMetaDataJson
+			customMetaDataJson,
+			driveKeyDerivation
 		);
 		// @ts-expect-error
 		delete this.driveKey;

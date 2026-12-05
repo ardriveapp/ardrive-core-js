@@ -33,6 +33,7 @@ import {
 } from '../../types';
 import { ArFSDataToUpload } from '../arfs_file_wrapper';
 import { WithDriveKey } from '../arfs_entity_result_factory';
+import { DRIVE_KEY_DERIVATION_TAG } from '../../utils/drive_key_argon2id';
 
 export abstract class ArFSObjectMetadataPrototype {
 	public abstract readonly objectData: ArFSObjectTransactionData;
@@ -156,6 +157,10 @@ export class ArFSPrivateDriveMetaDataPrototype extends ArFSDriveMetaDataPrototyp
 			{ name: 'Signature-Type', value: this.objectData.driveSignatureType.toString() }
 		]) {
 			tags.push(tag);
+		}
+
+		if (this.objectData.driveKeyDerivation) {
+			tags.push({ name: DRIVE_KEY_DERIVATION_TAG, value: this.objectData.driveKeyDerivation });
 		}
 
 		return tags;

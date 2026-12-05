@@ -18,7 +18,7 @@ import {
 	DriveKey,
 	DriveSignatureType
 } from '../../types';
-import { getDriveSignatureType } from '../../types/entity_key';
+import { getDriveKeyDerivation, getDriveSignatureType } from '../../types/entity_key';
 import { DriveMetaDataTransactionData } from '../arfs_builders/arfs_drive_builders';
 import { FileMetaDataTransactionData } from '../arfs_builders/arfs_file_builders';
 
@@ -107,6 +107,8 @@ export class ArFSPublicDriveTransactionData extends ArFSDriveTransactionData {
 
 export class ArFSPrivateDriveTransactionData extends ArFSDriveTransactionData {
 	readonly driveSignatureType: DriveSignatureType;
+	/** The `Drive-Key-Derivation` tag value, when the drive key is not the original HKDF one */
+	readonly driveKeyDerivation?: string;
 	private constructor(
 		readonly cipher: CipherType,
 		readonly cipherIV: CipherIV,
@@ -116,6 +118,7 @@ export class ArFSPrivateDriveTransactionData extends ArFSDriveTransactionData {
 	) {
 		super();
 		this.driveSignatureType = getDriveSignatureType(driveKey);
+		this.driveKeyDerivation = getDriveKeyDerivation(driveKey);
 	}
 
 	static async from(

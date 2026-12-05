@@ -29,6 +29,7 @@ export * from './arfs/arfs_builders/arfs_drive_builders';
 export * from './arfs/arfs_builders/arfs_file_builders';
 export * from './arfs/arfs_builders/arfs_folder_builders';
 export * from './arfs/private_key_data';
+export * from './arfs/drive_key_candidates';
 
 // Community
 export * from './community/ardrive_community_oracle';
@@ -55,6 +56,7 @@ export * from './pricing/gateway_oracle';
 export { GQL_PAGE_SIZE, getGqlPageSize, setGqlPageSize } from './utils/constants';
 export * from './utils/common';
 export * from './utils/crypto';
+export * from './utils/drive_key_argon2id';
 export * from './utils/error_message';
 export * from './utils/filter_methods';
 export * from './utils/gateway_api';

@@ -8,6 +8,11 @@ import { ArDriveSigner, isArDriveSigner } from './ardrive_signer';
 import { DriveID, EID, DriveKey } from '../types';
 import { VersionedDriveKey } from '../types/entity_key';
 import { DriveSignatureType } from '../types';
+import {
+	DRIVE_KEY_ARGON2ID_V1,
+	deriveArgon2idDriveKeyBytes,
+	ownerAddressFromModulus
+} from '../utils/drive_key_argon2id';
 
 export type Bytes = Uint8Array;
 const KEY_LEN = 32;
@@ -138,14 +143,24 @@ export async function deriveDriveKeyWithSigner(params: {
 	signer: Signer | ArDriveSigner; // Accepts Signer or ArDriveSigner
 	driveSignatureType?: number; // DriveSignatureType enum value
 	encryptedSignatureData?: { cipherIV: string; encryptedData: Uint8Array };
+	/** `argon2id-v1` (ArFS 0.16): stretch the password with Argon2id first. Needs a v2 signature. */
+	driveKeyDerivation?: string;
 }): Promise<Bytes> {
 	const {
 		dataEncryptionKey,
 		driveId,
 		signer,
 		driveSignatureType = 2, // Default to v2
-		encryptedSignatureData
+		encryptedSignatureData,
+		driveKeyDerivation
 	} = params;
+
+	if (driveKeyDerivation !== undefined && driveKeyDerivation !== DRIVE_KEY_ARGON2ID_V1) {
+		throw new Error(`Unknown drive key derivation: ${driveKeyDerivation}`);
+	}
+	if (driveKeyDerivation === DRIVE_KEY_ARGON2ID_V1 && driveSignatureType !== 2) {
+		throw new Error(`Drive key derivation ${DRIVE_KEY_ARGON2ID_V1} needs a v2 drive signature`);
+	}
 
 	// Build signing input: "drive" + UUID(driveId)
 	const driveBytes = new TextEncoder().encode('drive');
@@ -233,9 +248,61 @@ export async function deriveDriveKeyWithSigner(params: {
 		throw new Error(`Unknown signature type: ${driveSignatureType}`);
 	}
 
+	if (driveKeyDerivation === DRIVE_KEY_ARGON2ID_V1) {
+		return deriveArgon2idDriveKeyBytes({
+			password: dataEncryptionKey,
+			ownerAddress: await signerOwnerAddress(signer),
+			driveId,
+			walletSignature
+		});
+	}
+
 	// Derive key using HKDF
 	const info = new TextEncoder().encode(utf8.encode(dataEncryptionKey));
 	return hkdfSha256(walletSignature, info, KEY_LEN);
+}
+
+/** The signer's Arweave address: SHA-256 of its public key (the RSA modulus) */
+async function signerOwnerAddress(signer: Signer | ArDriveSigner): Promise<string> {
+	const modulus = isArDriveSigner(signer)
+		? b64ToU8(await signer.getActivePublicKey())
+		: new Uint8Array(signer.publicKey);
+	return ownerAddressFromModulus(modulus);
+}
+
+/**
+ * Finds the key a password makes for a private drive, trying each derivation until `attempt` accepts one:
+ * the original HKDF key first, then (Signature-Type 2 only) ArFS 0.16 `argon2id-v1`. The
+ * `Drive-Key-Derivation` tag is only a hint, so it is not needed. Returns undefined when none opened it.
+ *
+ * @throws {DrivePasswordHashError} when Argon2id was needed and could not run
+ */
+export async function openDriveWithSignerPassword<T>(params: {
+	dataEncryptionKey: string;
+	driveId: string;
+	signer: Signer | ArDriveSigner;
+	driveSignatureType?: number;
+	encryptedSignatureData?: { cipherIV: string; encryptedData: Uint8Array };
+	attempt: (driveKey: DriveKey) => Promise<T | undefined>;
+}): Promise<{ driveKey: DriveKey; result: T } | undefined> {
+	const signatureType = params.driveSignatureType ?? 2;
+	const tryKey = async (bytes: Bytes, derivation?: string) => {
+		const key = new VersionedDriveKey(Buffer.from(bytes), signatureType, derivation);
+		try {
+			const result = await params.attempt(key);
+			return result === undefined ? undefined : { driveKey: key as DriveKey, result };
+		} catch {
+			return undefined; // wrong key
+		}
+	};
+
+	const hkdfKey = await deriveDriveKeyWithSigner(params);
+	const opened = await tryKey(hkdfKey);
+	if (opened || signatureType !== 2 || params.dataEncryptionKey.length === 0) {
+		return opened;
+	}
+	const argonKey = await deriveDriveKeyWithSigner({ ...params, driveKeyDerivation: DRIVE_KEY_ARGON2ID_V1 });
+	return tryKey(argonKey, DRIVE_KEY_ARGON2ID_V1);
 }
 
 /**
@@ -252,16 +319,27 @@ export class PrivateDriveKeyData {
 	 * Create a new PrivateDriveKeyData with auto-generated drive ID
 	 * The drive key is derived using the generated ID and provided password/signer
 	 */
-	static async from(dataEncryptionKey: string, signer: Signer | ArDriveSigner): Promise<PrivateDriveKeyData> {
+	static async from(
+		dataEncryptionKey: string,
+		signer: Signer | ArDriveSigner,
+		options: { driveKeyDerivation?: 'argon2id-v1' | 'hkdf' } = {}
+	): Promise<PrivateDriveKeyData> {
 		const driveId = uuidv4();
+		const derivation = options.driveKeyDerivation ?? DRIVE_KEY_ARGON2ID_V1;
 		const driveKeyBytes = await deriveDriveKeyWithSigner({
 			dataEncryptionKey,
 			driveId,
 			signer,
-			driveSignatureType: 2 // v2 for new drives
+			driveSignatureType: 2, // v2 for new drives
+			driveKeyDerivation: derivation === 'hkdf' ? undefined : derivation
 		});
-		// Use VersionedDriveKey to indicate this is a v2 signature
-		const driveKey = new VersionedDriveKey(Buffer.from(driveKeyBytes), DriveSignatureType.v2);
+		// Use VersionedDriveKey to indicate this is a v2 signature, and how the key was made (the drive
+		// entity then carries the Drive-Key-Derivation tag)
+		const driveKey = new VersionedDriveKey(
+			Buffer.from(driveKeyBytes),
+			DriveSignatureType.v2,
+			derivation === 'hkdf' ? undefined : derivation
+		);
 		return new PrivateDriveKeyData(EID(driveId), driveKey);
 	}
 }

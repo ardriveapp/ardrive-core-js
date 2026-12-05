@@ -24,10 +24,21 @@ export type DriveKey = EntityKey;
 // New signature-aware drive key class for v2 functionality
 export class VersionedDriveKey extends EntityKey {
 	readonly driveSignatureType: DriveSignatureType;
+	/**
+	 * How the key was made when it is not the original HKDF derivation, i.e. `argon2id-v1` (ArFS 0.16).
+	 * It is written as the `Drive-Key-Derivation` tag on the drive entity, so a drive keeps the tag
+	 * through renames and any other update made with this key.
+	 */
+	readonly driveKeyDerivation?: string;
 
-	constructor(keyData: Buffer, driveSignatureType: DriveSignatureType = DriveSignatureType.v1) {
+	constructor(
+		keyData: Buffer,
+		driveSignatureType: DriveSignatureType = DriveSignatureType.v1,
+		driveKeyDerivation?: string
+	) {
 		super(keyData);
 		this.driveSignatureType = driveSignatureType;
+		this.driveKeyDerivation = driveKeyDerivation;
 	}
 
 	// Helper method to check if this is a v2 signed drive key
@@ -51,6 +62,18 @@ export function getDriveSignatureType(key: DriveKey | VersionedDriveKey): DriveS
 		return key.driveSignatureType;
 	}
 	return DriveSignatureType.v1;
+}
+
+export function getDriveKeyDerivation(key: DriveKey | VersionedDriveKey): string | undefined {
+	return isVersionedDriveKey(key) ? key.driveKeyDerivation : undefined;
+}
+
+/** The same key bytes, marked with the way they were derived (so the drive entity carries the right tag) */
+export function withDriveKeyDerivation(key: DriveKey | VersionedDriveKey, derivation?: string): DriveKey {
+	if (!derivation || getDriveKeyDerivation(key) === derivation) {
+		return key;
+	}
+	return new VersionedDriveKey(key.keyData, getDriveSignatureType(key), derivation);
 }
 
 export function createDriveKey(keyData: Buffer, signatureType?: DriveSignatureType): DriveKey | VersionedDriveKey {

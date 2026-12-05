@@ -6,6 +6,7 @@ export {
 	aesGcmDecrypt,
 	deriveDriveKeyV2,
 	deriveDriveKeyWithSigner,
+	openDriveWithSignerPassword,
 	deriveFileKey,
 	generateWalletSignatureV2,
 	PrivateDriveKeyData,
