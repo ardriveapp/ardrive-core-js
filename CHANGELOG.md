@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [5.2.0] - 2026-12-05
+
 ### Added
 
 - **ArFS 0.16 `argon2id-v1` private drive keys.** The password is stretched with Argon2id
@@ -29,6 +31,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and Node). The default stays `hkdf` until ArDrive web 3.0, which reads `argon2id-v1`, is in
   production. With `argon2id-v1`, if Argon2id cannot run, creation fails; it never falls back.
   Entities are still tagged `ArFS: 0.15`.
+
+### Fixed
+
+- **Web build: private drive keys from a keyfile or ArconnectSigner are repeatable.** The web build
+  signed the drive item with a random RSA-PSS salt for any signer that isn't an `ArDriveSigner`, so an
+  `ArweaveSigner` or `ArconnectSigner` made a new key on every call and a private drive created that
+  way could not be opened again. Keyfiles now sign with salt length 0, as Node does; an
+  `ArconnectSigner` signs through the wallet inside it; any other signer is refused with an error.
+- Web build: a browser wallet is asked to sign once when both drive keys are tried, and the signature
+  and the Argon2id salt come from the same account.
+- A wrong password for a Signature-Type 1 drive with a stored signature returns no key instead of
+  throwing.
+- `clearStretchedPasswordCache` is exported from the web entry too, for sign-out.
 
 ## [5.1.1] - 2026-10-29
 
