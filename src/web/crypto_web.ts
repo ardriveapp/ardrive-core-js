@@ -145,6 +145,8 @@ export async function deriveDriveKeyWithSigner(params: {
 	encryptedSignatureData?: { cipherIV: string; encryptedData: Uint8Array };
 	/** `argon2id-v1` (ArFS 0.16): stretch the password with Argon2id first. Needs a v2 signature. */
 	driveKeyDerivation?: string;
+	/** The v2 wallet signature, already made: the wallet isn't asked again. */
+	walletSignature?: Uint8Array;
 }): Promise<Bytes> {
 	const {
 		dataEncryptionKey,
@@ -209,6 +211,8 @@ export async function deriveDriveKeyWithSigner(params: {
 					'This is a very old drive format - please contact the drive owner to upgrade.'
 			);
 		}
+	} else if (driveSignatureType === 2 && params.walletSignature) {
+		walletSignature = params.walletSignature;
 	} else if (driveSignatureType === 2) {
 		// v2 signature type - use DataItem signing
 		// IMPORTANT: v2 uses DataItem signing with saltLength: 0
@@ -262,6 +266,34 @@ export async function deriveDriveKeyWithSigner(params: {
 	return hkdfSha256(walletSignature, info, KEY_LEN);
 }
 
+/** The wallet's v2 drive signature for [driveId]: the signature of a data item holding "drive" and the
+ * drive ID's bytes, tagged `Action: Drive-Signature-V2`, RSA-PSS with salt length 0. */
+export async function driveSignatureV2WithSigner(driveId: string, signer: Signer | ArDriveSigner): Promise<Uint8Array> {
+	const driveBytes = new TextEncoder().encode('drive');
+	const uuidBytes = uuidParse(driveId);
+	const uuidArray = uuidBytes instanceof Uint8Array ? uuidBytes : new Uint8Array(uuidBytes);
+	const signInput = new Uint8Array(driveBytes.length + uuidArray.length);
+	signInput.set(driveBytes, 0);
+	signInput.set(uuidArray, driveBytes.length);
+	if (isArDriveSigner(signer)) {
+		const owner = await signer.getActivePublicKey();
+		const signed = await signer.signDataItem(
+			{
+				data: signInput,
+				owner,
+				target: undefined,
+				anchor: undefined,
+				tags: [{ name: 'Action', value: 'Drive-Signature-V2' }]
+			},
+			{ saltLength: 0 }
+		);
+		return new Uint8Array(signed.slice(2, 514));
+	}
+	const dataItem = createData(signInput, signer, { tags: [{ name: 'Action', value: 'Drive-Signature-V2' }] });
+	await dataItem.sign(signer);
+	return new Uint8Array(dataItem.rawSignature);
+}
+
 /** The signer's Arweave address: SHA-256 of its public key (the RSA modulus) */
 async function signerOwnerAddress(signer: Signer | ArDriveSigner): Promise<string> {
 	const modulus = isArDriveSigner(signer)
@@ -296,12 +328,19 @@ export async function openDriveWithSignerPassword<T>(params: {
 		}
 	};
 
-	const hkdfKey = await deriveDriveKeyWithSigner(params);
+	// One signature for both keys, so a browser wallet asks once.
+	const walletSignature =
+		signatureType === 2 ? await driveSignatureV2WithSigner(params.driveId, params.signer) : undefined;
+	const hkdfKey = await deriveDriveKeyWithSigner({ ...params, walletSignature });
 	const opened = await tryKey(hkdfKey);
 	if (opened || signatureType !== 2 || params.dataEncryptionKey.length === 0) {
 		return opened;
 	}
-	const argonKey = await deriveDriveKeyWithSigner({ ...params, driveKeyDerivation: DRIVE_KEY_ARGON2ID_V1 });
+	const argonKey = await deriveDriveKeyWithSigner({
+		...params,
+		walletSignature,
+		driveKeyDerivation: DRIVE_KEY_ARGON2ID_V1
+	});
 	return tryKey(argonKey, DRIVE_KEY_ARGON2ID_V1);
 }
 

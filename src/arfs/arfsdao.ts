@@ -237,10 +237,10 @@ export class PrivateDriveKeyData {
 	/**
 	 * Makes a new drive ID and the key for it.
 	 *
-	 * @param options.driveKeyDerivation how the key is made. Defaults to `argon2id-v1` (ArFS 0.16: the password is
-	 * stretched with Argon2id first, and the drive entity carries `Drive-Key-Derivation: argon2id-v1`). Pass
-	 * `'hkdf'` for the original derivation, which every ArDrive version can read. If Argon2id cannot run this
-	 * throws; it never falls back to the original derivation.
+	 * @param options.driveKeyDerivation how the key is made: `'hkdf'`, the original derivation every ArDrive
+	 * version can read (the default, see DEFAULT_NEW_DRIVE_KEY_DERIVATION), or `'argon2id-v1'` (ArFS 0.16: the
+	 * password is stretched with Argon2id first, and the drive entity carries `Drive-Key-Derivation: argon2id-v1`).
+	 * With `argon2id-v1`, if Argon2id cannot run this throws; it never falls back to the original derivation.
 	 */
 	static async from(
 		drivePassword: string,
