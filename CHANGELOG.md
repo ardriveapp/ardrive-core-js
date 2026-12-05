@@ -16,7 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   build). One hash runs per password and owner per process, kept in memory only.
 - **Reading:** `PrivateKeyData` tries the original HKDF key first, then `argon2id-v1`, for Signature-Type 2
   drives before it concludes a password is wrong. The tag is only a hint, so a drive that lost it on a
-  rename still opens. Old drives never run Argon2id.
+  rename still opens. An old drive opened with its right password never runs Argon2id.
 - `ArDrive.getPrivateDriveKey({ driveId, password })` (and `ArDriveWeb.getPrivateDriveKey`) fetch the
   drive's metadata and return the key that opens it, whichever way it was made.
   Use it instead of deriving a key up front with `deriveDriveKey`, which knows one derivation per call.
@@ -25,9 +25,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- **`PrivateDriveKeyData.from` makes `argon2id-v1` keys by default** (web and Node). Pass
-  `{ driveKeyDerivation: 'hkdf' }` for the original derivation, which every ArDrive version can read.
-  If Argon2id cannot run, creation fails; it never falls back. Entities are still tagged `ArFS: 0.15`.
+- `PrivateDriveKeyData.from` takes `{ driveKeyDerivation: 'argon2id-v1' }` to make the new key (web
+  and Node). The default stays `hkdf` until ArDrive web 3.0, which reads `argon2id-v1`, is in
+  production. With `argon2id-v1`, if Argon2id cannot run, creation fails; it never falls back.
+  Entities are still tagged `ArFS: 0.15`.
 
 ## [5.1.1] - 2026-10-29
 
