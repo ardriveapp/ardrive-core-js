@@ -325,7 +325,8 @@ export class PrivateDriveKeyData {
 		options: { driveKeyDerivation?: 'argon2id-v1' | 'hkdf' } = {}
 	): Promise<PrivateDriveKeyData> {
 		const driveId = uuidv4();
-		const derivation = options.driveKeyDerivation ?? DRIVE_KEY_ARGON2ID_V1;
+		// hkdf until ArDrive web 3.0 is in production; see DEFAULT_NEW_DRIVE_KEY_DERIVATION.
+		const derivation = options.driveKeyDerivation ?? 'hkdf';
 		const driveKeyBytes = await deriveDriveKeyWithSigner({
 			dataEncryptionKey,
 			driveId,

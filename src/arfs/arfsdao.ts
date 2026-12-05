@@ -219,7 +219,13 @@ import { ArFSDriveStatePrototype } from '../drive_state/drive_state_prototype';
 
 /** How the key of a new private drive is made: ArFS 0.16 `argon2id-v1`, or the original `hkdf` */
 export type NewDriveKeyDerivation = typeof DRIVE_KEY_ARGON2ID_V1 | 'hkdf';
-export const DEFAULT_NEW_DRIVE_KEY_DERIVATION: NewDriveKeyDerivation = DRIVE_KEY_ARGON2ID_V1;
+
+/**
+ * `hkdf` until ArDrive web 3.0, which reads `argon2id-v1`, is in production:
+ * a drive made with it before then would not open on ardrive.io. Callers opt
+ * in with `driveKeyDerivation: 'argon2id-v1'`. Reading both is always on.
+ */
+export const DEFAULT_NEW_DRIVE_KEY_DERIVATION: NewDriveKeyDerivation = 'hkdf';
 
 /** Utility class for holding the driveId and driveKey of a new drive */
 export class PrivateDriveKeyData {

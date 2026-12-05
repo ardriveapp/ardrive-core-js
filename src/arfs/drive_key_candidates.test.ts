@@ -249,8 +249,10 @@ describe('argon2id-v1 private drive keys', function () {
 			return new ArFSPrivateDriveMetaDataPrototype(EID(uuidv4()), data).gqlTags;
 		};
 
-		it('new private drives are argon2id-v1 by default and tag the drive entity', async () => {
-			const { driveId, driveKey } = await PrivateDriveKeyData.from(password, jwk);
+		it('argon2id-v1 drives tag the drive entity', async () => {
+			const { driveId, driveKey } = await PrivateDriveKeyData.from(password, jwk, {
+				driveKeyDerivation: DRIVE_KEY_ARGON2ID_V1
+			});
 			expect(getDriveKeyDerivation(driveKey)).to.equal(DRIVE_KEY_ARGON2ID_V1);
 			const tags = await tagsOf(driveKey as VersionedDriveKey);
 			expect(tags.filter((t) => t.name === DRIVE_KEY_DERIVATION_TAG)).to.deep.equal([
@@ -269,8 +271,8 @@ describe('argon2id-v1 private drive keys', function () {
 			expect(opened).to.not.equal(undefined);
 		});
 
-		it('hkdf can be chosen, and then there is no tag', async () => {
-			const { driveKey } = await PrivateDriveKeyData.from(password, jwk, { driveKeyDerivation: 'hkdf' });
+		it('hkdf is the default until web 3.0 ships, and then there is no tag', async () => {
+			const { driveKey } = await PrivateDriveKeyData.from(password, jwk);
 			expect(getDriveKeyDerivation(driveKey)).to.equal(undefined);
 			const tags = await tagsOf(driveKey as VersionedDriveKey);
 			expect(tags.some((t) => t.name === DRIVE_KEY_DERIVATION_TAG)).to.be.false;
