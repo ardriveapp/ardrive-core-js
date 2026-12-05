@@ -243,6 +243,26 @@ describe('argon2id-v1 private drive keys', function () {
 		expect(argon2idRunCount()).to.equal(before);
 	});
 
+	it('a wrong password for a Signature-Type 1 drive with a stored signature is a wrong password', async () => {
+		const driveId = uuidv4();
+		const v2Key = await deriveDriveKey({
+			dataEncryptionKey: password,
+			driveId,
+			walletPrivateKey: JSON.stringify(jwk),
+			driveSignatureType: DriveSignatureType.v2
+		});
+		const stored = await driveEncrypt(v2Key, Buffer.alloc(512, 7));
+		const result = await openDriveWithPassword({
+			password: 'not the password',
+			wallet,
+			driveId,
+			driveSignatureType: DriveSignatureType.v1,
+			encryptedSignatureData: { cipherIV: stored.cipherIV, encryptedData: stored.data },
+			attempt: async () => true
+		});
+		expect(result).to.equal(undefined);
+	});
+
 	describe('creating', () => {
 		const tagsOf = async (key: DriveKey) => {
 			const data = await ArFSPrivateDriveTransactionData.from('name', EID(rootFolderId), key);

@@ -34,13 +34,23 @@ export async function openDriveWithPassword<T>({
 }: OpenWithPasswordParams<T>): Promise<{ driveKey: DriveKey; result: T } | undefined> {
 	const walletPrivateKey = JSON.stringify(wallet.getPrivateKey());
 
-	const hkdfKey = await deriveDriveKey({
-		dataEncryptionKey: password,
-		driveId: `${driveId}`,
-		walletPrivateKey,
-		driveSignatureType,
-		encryptedSignatureData
-	});
+	let hkdfKey: DriveKey;
+	try {
+		hkdfKey = await deriveDriveKey({
+			dataEncryptionKey: password,
+			driveId: `${driveId}`,
+			walletPrivateKey,
+			driveSignatureType,
+			encryptedSignatureData
+		});
+	} catch (error) {
+		// A Signature-Type 1 drive's stored signature is encrypted under the password's v2 key: when it
+		// doesn't decrypt, the password is wrong. Anything else is not a verdict on the password.
+		if (driveSignatureType === DriveSignatureType.v1 && encryptedSignatureData) {
+			return undefined;
+		}
+		throw error;
+	}
 	const hkdfResult = await tryAttempt(attempt, hkdfKey);
 	if (hkdfResult !== undefined) {
 		return { driveKey: hkdfKey, result: hkdfResult };

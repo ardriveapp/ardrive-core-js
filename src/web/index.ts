@@ -12,6 +12,12 @@ export {
 	PrivateDriveKeyData,
 	type Bytes
 } from './crypto_web';
+export {
+	clearStretchedPasswordCache,
+	DrivePasswordHashError,
+	DRIVE_KEY_ARGON2ID_V1,
+	DRIVE_KEY_DERIVATION_TAG
+} from '../utils/drive_key_argon2id';
 export { JWKWalletWeb } from './jwk_wallet_web';
 export { wrapFile, wrapFiles, type WebFileToUpload } from './arfs_file_wrapper_web';
 export {

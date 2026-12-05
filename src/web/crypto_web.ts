@@ -177,6 +177,9 @@ export async function deriveDriveKeyWithSigner(params: {
 	signInput.set(uuidArray, driveBytes.length);
 
 	let walletSignature: Uint8Array;
+	// A browser wallet's active key, read once: the signature and the Argon2id salt must come from the
+	// same account, even if the person switches accounts while the wallet is asked to sign.
+	const activePublicKey = isArDriveSigner(signer) ? await signer.getActivePublicKey() : undefined;
 
 	if (driveSignatureType === 1) {
 		// v1 signature type
@@ -218,8 +221,7 @@ export async function deriveDriveKeyWithSigner(params: {
 		// IMPORTANT: v2 uses DataItem signing with saltLength: 0
 		// This matches the Node.js generateWalletSignatureV2() implementation
 		if (isArDriveSigner(signer)) {
-			// Get owner (public key) from signer
-			const owner = await signer.getActivePublicKey();
+			const owner = activePublicKey!;
 
 			// Create DataItem structure matching the format expected by signDataItem
 			const dataItem = {
@@ -255,7 +257,7 @@ export async function deriveDriveKeyWithSigner(params: {
 	if (driveKeyDerivation === DRIVE_KEY_ARGON2ID_V1) {
 		return deriveArgon2idDriveKeyBytes({
 			password: dataEncryptionKey,
-			ownerAddress: await signerOwnerAddress(signer),
+			ownerAddress: await signerOwnerAddress(signer, activePublicKey),
 			driveId,
 			walletSignature
 		});
@@ -295,9 +297,9 @@ export async function driveSignatureV2WithSigner(driveId: string, signer: Signer
 }
 
 /** The signer's Arweave address: SHA-256 of its public key (the RSA modulus) */
-async function signerOwnerAddress(signer: Signer | ArDriveSigner): Promise<string> {
+async function signerOwnerAddress(signer: Signer | ArDriveSigner, activePublicKey?: string): Promise<string> {
 	const modulus = isArDriveSigner(signer)
-		? b64ToU8(await signer.getActivePublicKey())
+		? b64ToU8(activePublicKey ?? (await signer.getActivePublicKey()))
 		: new Uint8Array(signer.publicKey);
 	return ownerAddressFromModulus(modulus);
 }
@@ -331,7 +333,16 @@ export async function openDriveWithSignerPassword<T>(params: {
 	// One signature for both keys, so a browser wallet asks once.
 	const walletSignature =
 		signatureType === 2 ? await driveSignatureV2WithSigner(params.driveId, params.signer) : undefined;
-	const hkdfKey = await deriveDriveKeyWithSigner({ ...params, walletSignature });
+	let hkdfKey: Bytes;
+	try {
+		hkdfKey = await deriveDriveKeyWithSigner({ ...params, walletSignature });
+	} catch (error) {
+		// A Signature-Type 1 drive's stored signature that doesn't decrypt means a wrong password.
+		if (signatureType === 1 && params.encryptedSignatureData) {
+			return undefined;
+		}
+		throw error;
+	}
 	const opened = await tryKey(hkdfKey);
 	if (opened || signatureType !== 2 || params.dataEncryptionKey.length === 0) {
 		return opened;

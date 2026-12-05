@@ -74,6 +74,14 @@ describe('argon2id-v1 drive keys', () => {
 		expect(argon2idRunCount() - before).to.equal(2);
 	});
 
+	it('gives each caller its own copy of a cached hash', async function () {
+		this.timeout(60_000);
+		const first = await stretchDrivePassword('one password', owner);
+		const expected = hex(first);
+		first.fill(0);
+		expect(hex(await stretchDrivePassword('one password', owner))).to.equal(expected);
+	});
+
 	it('rejects an empty password and a short owner address', () => {
 		expect(() => stretchDrivePassword('', owner)).to.throw('empty');
 		expect(() => argon2idSalt('AAAA')).to.throw('32 bytes');

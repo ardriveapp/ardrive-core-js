@@ -98,9 +98,10 @@ export function stretchDrivePassword(password: string, ownerAddress: string): Pr
 	const salt = argon2idSalt(ownerAddress);
 	const cacheKey = toHex(sha256(concat(encoder.encode(ownerAddress), new Uint8Array([0]), pw)));
 
+	// Each caller gets its own copy: one that wipes it must not wipe the cache.
 	const cached = stretchedCache.get(cacheKey);
 	if (cached) {
-		return cached;
+		return cached.then((bytes) => bytes.slice());
 	}
 
 	const pending = (async () => {
@@ -118,7 +119,7 @@ export function stretchDrivePassword(password: string, ownerAddress: string): Pr
 			stretchedCache.delete(cacheKey);
 		}
 	});
-	return pending;
+	return pending.then((bytes) => bytes.slice());
 }
 
 /** HKDF-SHA256 of the stretched password and the v2 drive signature, with 32 zero bytes of salt */
