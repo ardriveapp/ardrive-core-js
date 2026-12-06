@@ -1,6 +1,10 @@
 import { expect } from 'chai';
+import { mkdtempSync, readFileSync, rmSync, statSync } from 'fs';
+import { tmpdir } from 'os';
+import { join } from 'path';
 import { ByteCount } from '../types';
-import { encryptedDataSize, formatBytes, winstonToAr } from './common';
+import { backupWallet, encryptedDataSize, formatBytes, winstonToAr } from './common';
+import { JWKWallet } from '../jwk_wallet';
 
 /**
  * formatBytes main test cases:
@@ -115,5 +119,32 @@ describe('encryptedDataSize function', () => {
 			const actualSize = encryptedDataSize(input);
 			expect(actualSize.equals(expectedOutput), `${actualSize} === ${expectedOutput}`).to.be.true;
 		});
+	});
+});
+
+describe('The backupWallet function ', () => {
+	const jwk = { kty: 'RSA', n: 'test-modulus', e: 'AQAB', d: 'test-private-exponent' };
+	const wallet = new JWKWallet(jwk as never);
+	let dir: string;
+
+	beforeEach(() => {
+		dir = mkdtempSync(join(tmpdir(), 'ardrive-backup-'));
+	});
+
+	afterEach(() => {
+		rmSync(dir, { recursive: true, force: true });
+	});
+
+	it('writes the private key to the backup file', () => {
+		expect(backupWallet(dir, wallet, 'owner')).to.equal('Success!');
+		expect(JSON.parse(readFileSync(join(dir, 'ArDrive_Backup_owner.json'), 'utf8'))).to.deep.equal(jwk);
+	});
+
+	it('creates the backup file readable and writable by its owner only', function () {
+		if (process.platform === 'win32') {
+			this.skip(); // POSIX file modes are not enforced on Windows
+		}
+		backupWallet(dir, wallet, 'owner');
+		expect(statSync(join(dir, 'ArDrive_Backup_owner.json')).mode & 0o777).to.equal(0o600);
 	});
 });
