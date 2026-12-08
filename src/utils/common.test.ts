@@ -1,5 +1,5 @@
 import { expect } from 'chai';
-import { mkdtempSync, readFileSync, rmSync, statSync } from 'fs';
+import { chmodSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { ByteCount } from '../types';
@@ -146,5 +146,17 @@ describe('The backupWallet function ', () => {
 		}
 		backupWallet(dir, wallet, 'owner');
 		expect(statSync(join(dir, 'ArDrive_Backup_owner.json')).mode & 0o777).to.equal(0o600);
+	});
+
+	it('restricts an existing, world-readable backup file before overwriting it', function () {
+		if (process.platform === 'win32') {
+			this.skip(); // POSIX file modes are not enforced on Windows
+		}
+		const file = join(dir, 'ArDrive_Backup_owner.json');
+		writeFileSync(file, 'old');
+		chmodSync(file, 0o644);
+		expect(backupWallet(dir, wallet, 'owner')).to.equal('Success!');
+		expect(statSync(file).mode & 0o777).to.equal(0o600);
+		expect(JSON.parse(readFileSync(file, 'utf8'))).to.deep.equal(jwk);
 	});
 });
