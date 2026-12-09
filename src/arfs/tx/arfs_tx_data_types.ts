@@ -1,4 +1,5 @@
 import { driveEncrypt, fileEncrypt, deriveFileKey } from '../../utils/crypto';
+import { b64u, driveKeyIdOf } from '../drive_key_versions';
 import {
 	ArweaveAddress,
 	CipherIV,
@@ -336,7 +337,9 @@ export class ArFSPrivateFileMetadataTransactionData extends ArFSFileMetadataTran
 		readonly cipherIV: CipherIV,
 		readonly encryptedFileMetadata: Buffer,
 		readonly fileKey: FileKey,
-		readonly driveAuthMode: DriveAuthMode = 'password'
+		readonly driveAuthMode: DriveAuthMode = 'password',
+		/** The `Drive-Key-Id` of the drive key the metadata is encrypted with, none for the original */
+		readonly driveKeyId?: string
 	) {
 		super();
 	}
@@ -351,7 +354,12 @@ export class ArFSPrivateFileMetadataTransactionData extends ArFSFileMetadataTran
 		driveKey: DriveKey,
 		dataJsonCustomMetaData: CustomMetaDataJsonFields = {},
 		// Only serialized when explicitly set (mirrors ardrive-web's includeIfNull:false)
-		isHidden?: boolean
+		isHidden?: boolean,
+		/**
+		 * The file key the file's data was encrypted with, on an edit that keeps the data. When it is not the
+		 * key the metadata is now encrypted with (the drive's password changed since), it is written as `dataKey`.
+		 */
+		dataFileKey?: FileKey
 	): Promise<ArFSPrivateFileMetadataTransactionData> {
 		const baseDataJson: {
 			name: string;
@@ -376,11 +384,23 @@ export class ArFSPrivateFileMetadataTransactionData extends ArFSFileMetadataTran
 		);
 
 		const fileKey: FileKey = await deriveFileKey(`${fileId}`, driveKey);
+		// After the custom fields: a dataKey there is never trusted, only the one known here.
+		delete (fullDataJson as Record<string, unknown>).dataKey;
+		if (dataFileKey && !dataFileKey.keyData.equals(fileKey.keyData)) {
+			(fullDataJson as Record<string, unknown>).dataKey = b64u(dataFileKey.keyData);
+		}
 		const { cipher, cipherIV, data }: ArFSEncryptedData = await fileEncrypt(
 			fileKey,
 			Buffer.from(JSON.stringify(fullDataJson))
 		);
-		return new ArFSPrivateFileMetadataTransactionData(cipher, cipherIV, data, fileKey);
+		return new ArFSPrivateFileMetadataTransactionData(
+			cipher,
+			cipherIV,
+			data,
+			fileKey,
+			'password',
+			driveKeyIdOf(driveKey)
+		);
 	}
 
 	asTransactionData(): Buffer {
@@ -404,7 +424,9 @@ export class ArFSPrivateFileDataTransactionData extends ArFSFileDataTransactionD
 		readonly cipher: CipherType,
 		readonly cipherIV: CipherIV,
 		readonly encryptedFileData: Buffer,
-		readonly driveAuthMode: DriveAuthMode = 'password'
+		readonly driveAuthMode: DriveAuthMode = 'password',
+		/** The `Drive-Key-Id` of the drive key the data is encrypted with, none for the original */
+		readonly driveKeyId?: string
 	) {
 		super();
 	}
@@ -416,7 +438,7 @@ export class ArFSPrivateFileDataTransactionData extends ArFSFileDataTransactionD
 	): Promise<ArFSPrivateFileDataTransactionData> {
 		const fileKey: FileKey = await deriveFileKey(`${fileId}`, driveKey);
 		const { cipher, cipherIV, data }: ArFSEncryptedData = await fileEncrypt(fileKey, fileData);
-		return new ArFSPrivateFileDataTransactionData(cipher, cipherIV, data);
+		return new ArFSPrivateFileDataTransactionData(cipher, cipherIV, data, 'password', driveKeyIdOf(driveKey));
 	}
 
 	asTransactionData(): string | Buffer {

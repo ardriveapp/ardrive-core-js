@@ -399,3 +399,12 @@ function same(a: Uint8Array, b: Uint8Array): boolean {
 	for (let i = 0; i < a.length; i++) diff |= a[i] ^ b[i];
 	return diff === 0;
 }
+
+/**
+ * The `Drive-Key-Id` an entity encrypted with `driveKey` carries: the id of the ring's current key when
+ * `driveKey` carries a ring (a RingDriveKey), and none for the original key or a key without a ring.
+ */
+export function driveKeyIdOf(driveKey: unknown): string | undefined {
+	const ring = (driveKey as { ring?: unknown } | undefined)?.ring;
+	return ring instanceof DriveKeyRing ? ring.current.tagValue : undefined;
+}
