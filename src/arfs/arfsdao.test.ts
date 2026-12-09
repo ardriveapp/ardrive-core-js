@@ -819,6 +819,11 @@ describe('The ArFSDAO class', () => {
 	});
 
 	describe('uploadAllEntities method', () => {
+		beforeEach(() => {
+			// Private writes read the drive's key records first; these drives have none
+			stub(fakeGatewayApi, 'gqlRequest').resolves({ edges: [], pageInfo: { hasNextPage: false } } as never);
+		});
+
 		it('returns the expected result for an upload plan with a single file as v2 transactions', async () => {
 			const { fileResults, bundleResults, folderResults } = await arfsDao.uploadAllEntities({
 				bundlePlans: [],

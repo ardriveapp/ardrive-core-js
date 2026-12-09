@@ -214,6 +214,8 @@ describe('ArDrive class - integrated', () => {
 	const validEntityName = 'some happy file name which is valid.txt';
 
 	beforeEach(() => {
+		// These drives never changed their password: the gateway holds no drive key records for them
+		stub(fakeGatewayApi, 'gqlRequest').resolves({ edges: [], pageInfo: { hasNextPage: false } } as never);
 		// Set pricing algo up as x = y (bytes = Winston)
 		stub(arweaveOracle, 'getWinstonPriceForByteCount').callsFake((input) => Promise.resolve(W(+input)));
 
