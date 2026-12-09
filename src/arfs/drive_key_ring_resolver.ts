@@ -483,9 +483,12 @@ export async function checkDataKey(params: {
 		// Records read before the gateway indexed them all give a ring without the key: read them again
 		// before refusing. The read stands only if it holds every key already known under the same id: a
 		// gateway that shows fewer records would call the newest key the original.
-		const { ring: fresh } = await resolveFromRecords(params, -1);
-		if (known.hasVersions && !holdsAll(fresh, known)) throw e;
-		await check(fresh);
+		const records = await fetchDriveKeyRecords(params.gatewayApi, params.driveId, params.owner);
+		const refreshed = ringFromRecords(params.driveId, params.driveKey.keyData, records);
+		// Kept out of the cache unless it stands, so a later check doesn't take its labels either
+		if (known.hasVersions && !holdsAll(refreshed.ring, known)) throw e;
+		resolved.set(resolvedId(params), { ring: Promise.resolve(refreshed), at: Date.now() });
+		await check(refreshed.ring);
 	}
 }
 

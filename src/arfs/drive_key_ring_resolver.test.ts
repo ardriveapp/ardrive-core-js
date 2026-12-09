@@ -231,21 +231,25 @@ describe('drive key rings', () => {
 
 			it('a gateway showing fewer records than a ring knows never relabels its newest key', async () => {
 				const known = new RingDriveKey(ringFromRecords(driveId, k2.bytes, [r1, r2]).ring, true);
+				// A plain K2 whose versioned ring is cached, then a gateway that shows no records
+				await check(k2, k0);
 				gqlRequest.resolves({ pageInfo: { hasNextPage: false }, edges: [] });
-				const error = await rejection(
-					checkDataKey({
-						gatewayApi,
-						driveId,
-						owner,
-						driveKey: known,
-						fileId,
-						// Untagged data is under K0: a file key from K2 opens it to garbage
-						fileKey: await fileKeyOf(k2),
-						dataTxId: 'data-tx',
-						cipher: 'AES256-CTR'
-					})
-				);
-				expect(error).to.be.instanceOf(DataKeyMismatchError);
+				for (const driveKey of [known, asDriveKey(k2), asDriveKey(k2)]) {
+					const error = await rejection(
+						checkDataKey({
+							gatewayApi,
+							driveId,
+							owner,
+							driveKey,
+							fileId,
+							// Untagged data is under K0: a file key from K2 opens it to garbage
+							fileKey: await fileKeyOf(k2),
+							dataTxId: 'data-tx',
+							cipher: 'AES256-CTR'
+						})
+					);
+					expect(error).to.be.instanceOf(DataKeyMismatchError);
+				}
 			});
 
 			it('GCM data checks itself', async () => {
