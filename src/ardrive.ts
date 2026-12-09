@@ -130,6 +130,7 @@ import {
 	getPublicUploadFileEstimationPrototype
 } from './pricing/estimation_prototypes';
 import { ArFSTagSettings } from './arfs/arfs_tag_settings';
+import { driveStateProtectionFor } from './arfs/drive_key_ring_resolver';
 import { ARDataPriceNetworkEstimator } from './pricing/ar_data_price_network_estimator';
 import { ROOT_FOLDER_ID_PLACEHOLDER } from './arfs/arfs_builders/arfs_folder_builders';
 import { ArFSCostCalculator, CostCalculator } from './arfs/arfs_cost_calculator';
@@ -2547,14 +2548,16 @@ export class ArDrive extends ArDriveAnonymous {
 		}
 
 		const incSync = this.arFsDao;
+		// Drive State rows are opened with the key each names, so the drive's ring comes with the key
+		const readKey = await incSync.driveKeyForReading(driveId, driveKey, owner);
 		return this.syncFromDriveState({
 			driveId,
 			owner,
 			options,
 			dao: incSync,
-			protection: { kind: 'private', driveKey: driveKey.keyData },
+			protection: driveStateProtectionFor(readKey),
 			drivePrivacy: 'private',
-			toEntities: (contents) => privateEntitiesFromContents(contents, driveKey),
+			toEntities: (contents) => privateEntitiesFromContents(contents, readKey),
 			sync: (opts) => incSync.getPrivateDriveIncrementalSync(driveId, driveKey, owner as ArweaveAddress, opts)
 		});
 	}

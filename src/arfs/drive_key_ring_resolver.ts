@@ -3,6 +3,7 @@ import { parse as uuidParse } from 'uuid';
 import { JWKWallet } from '../jwk_wallet';
 import { CIPHER_AES_256_CTR, deriveFileKey, generateWalletSignatureV2 } from '../utils/crypto';
 import { DRIVE_KEY_ARGON2ID_V1, stretchDrivePassword } from '../utils/drive_key_argon2id';
+import { DriveStateProtection } from '../drive_state/drive_state_envelope';
 import { GatewayAPI } from '../utils/gateway_api';
 import { DriveKey, FileKey, TxID } from '../types';
 import { VersionedDriveKey, getDriveKeyDerivation, getDriveSignatureType } from '../types/entity_key';
@@ -186,6 +187,32 @@ export function resolveDriveKeyRing(params: {
 		resolved.set(id, pending);
 	}
 	return pending;
+}
+
+/**
+ * The drive key to read a drive with: its ring, as far as the key given opens it. Unlike
+ * {@link driveKeyForWriting} it never refuses: an earlier key reads what it wrote, and the rest is
+ * left to the entities that name a key it lacks.
+ */
+export async function driveKeyForReading(params: {
+	gatewayApi: GatewayAPI;
+	driveId: string;
+	owner: string;
+	driveKey: DriveKey;
+}): Promise<RingDriveKey> {
+	const { driveKey } = params;
+	if (driveKey instanceof RingDriveKey) return driveKey;
+	const { ring, whole } = await resolveDriveKeyRing(params);
+	return new RingDriveKey(ring, whole, getDriveSignatureType(driveKey), getDriveKeyDerivation(driveKey));
+}
+
+/** How a private Drive State is sealed and opened with `driveKey`: with its ring, when it has one. */
+export function driveStateProtectionFor(driveKey: DriveKey): DriveStateProtection {
+	return {
+		kind: 'private',
+		driveKey: driveKey.keyData,
+		ring: driveKey instanceof RingDriveKey ? driveKey.ring : undefined
+	};
 }
 
 /** The drive key every write to the drive uses: its newest, carrying the rest of its ring. */

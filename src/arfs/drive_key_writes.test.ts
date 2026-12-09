@@ -292,6 +292,34 @@ describe('private writes to a drive whose password was changed', () => {
 		expect(posted).to.have.length(2);
 	});
 
+	it('driveKeyForReading gives an earlier key its ring and never refuses', async () => {
+		const older = await dao.driveKeyForReading(EID(driveId), asDriveKey(k0));
+		expect(older).to.be.instanceOf(RingDriveKey);
+		// It holds what it can open: the original key only, so a newer entity is left to say so.
+		expect((older as RingDriveKey).ring.keys.map((k) => k.id)).to.deep.equal([ORIGINAL_DRIVE_KEY_ID]);
+
+		const newest = await dao.driveKeyForReading(EID(driveId), asDriveKey(k1));
+		expect((newest as RingDriveKey).ring.keys.map((k) => k.id)).to.deep.equal([ORIGINAL_DRIVE_KEY_ID, k1Id]);
+		expect((newest as RingDriveKey).ring.current.id).to.equal(k1Id);
+	});
+
+	it('reading a private drive state opens it with the drive ring', async () => {
+		const reads: { protection: { kind: string; ring?: { current: { id: string } } } }[] = [];
+		dao.setDriveStateSource({
+			read: async (params: never) => {
+				reads.push(params);
+				return { outcome: 'none-found', detail: '', attempts: [] } as never;
+			}
+		} as never);
+		await (
+			dao as unknown as {
+				getPrivateDriveEntitiesViaDriveState: (d: unknown, k: unknown, o: unknown) => Promise<unknown>;
+			}
+		).getPrivateDriveEntitiesViaDriveState(EID(driveId), asDriveKey(k1), ADDR(owner));
+		expect(reads).to.have.length(1);
+		expect(reads[0].protection.ring?.current.id).to.equal(k1Id);
+	});
+
 	it('driveKeyForWriting passes a converted key straight through', async () => {
 		const once = await dao.driveKeyForWriting(EID(driveId), asDriveKey(k1));
 		expect(once).to.be.instanceOf(RingDriveKey);

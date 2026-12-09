@@ -242,7 +242,12 @@ export async function readDriveState(
 
 	// 3. Open it.
 	const limit = options.maxPlaintextBytes ?? DRIVE_STATE_MAX_PLAINTEXT_BYTES;
-	const plaintext = await openDriveState(body, { cipher, nonce }, options.protection, limit);
+	const plaintext = await openDriveState(
+		body,
+		{ cipher, nonce, driveKeyId: tag(candidate, DriveStateTagName.driveKeyId) },
+		options.protection,
+		limit
+	);
 
 	// 4. The database.
 	const engine = options.engine ?? defaultArtifactEngine();

@@ -214,6 +214,7 @@ import { openDriveWithPassword } from './drive_key_candidates';
 import { DRIVE_KEY_ID_TAG } from './drive_key_versions';
 import {
 	DrivePasswordChangedError,
+	driveStateProtectionFor,
 	fetchDriveKeyRecords,
 	openDriveKeyRecordsWithPassword
 } from './drive_key_ring_resolver';
@@ -3196,11 +3197,12 @@ export class ArFSDAO extends ArFSDAOAnonymous implements IArFSDAO {
 		driveKey: DriveKey,
 		owner: ArweaveAddress
 	): Promise<{ folders: ArFSPrivateFolder[]; files: ArFSPrivateFile[] } | null> {
+		const readKey = await this.driveKeyForReading(driveId, driveKey, owner);
 		return this.driveEntitiesViaDriveState<ArFSPrivateFolder, ArFSPrivateFile>({
 			driveId,
 			owner,
-			protection: { kind: 'private', driveKey: driveKey.keyData },
-			fromContents: (contents) => privateEntitiesFromContents(contents, driveKey),
+			protection: driveStateProtectionFor(readKey),
+			fromContents: (contents) => privateEntitiesFromContents(contents, readKey),
 			buildFromNodes: async (folderNodes, fileNodes) => {
 				const [folders, files] = await Promise.all([
 					this.buildPrivateFoldersFromNodes(folderNodes, driveKey, owner),

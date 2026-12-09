@@ -22,6 +22,9 @@ import {
 	TxID,
 	UnixTime
 } from '../types';
+import { RingDriveKey } from '../arfs/drive_key_ring_resolver';
+import { unb64u } from '../arfs/drive_key_versions';
+import { EntityKey } from '../types/entity_key';
 import { deriveFileKey } from '../utils/crypto';
 import { extToMime } from '../utils/common_browser';
 import { DriveStateContents, DriveStateFileRow, DriveStateFolderRow } from './drive_state_reader';
@@ -63,7 +66,9 @@ const CONSUMED_TAGS = new Set([
 	'Cipher',
 	'Cipher-IV',
 	'Pinned-Data-Tx',
-	'ArFS-Pin'
+	'ArFS-Pin',
+	// Read as the key a row is under, as the GraphQL builders do
+	'Drive-Key-Id'
 ]);
 
 /**
@@ -125,7 +130,9 @@ const MODELLED_JSON_KEYS = {
 		'isHidden',
 		'pinnedDataOwner',
 		'thumbnail',
-		'assignedNames'
+		'assignedNames',
+		// Read as the key of the file's data, as the GraphQL builders do
+		'dataKey'
 	]),
 	folder: new Set(['name', 'isHidden'])
 };
@@ -147,6 +154,47 @@ export function customJsonFromColumn(
 		([key]) => !MODELLED_JSON_KEYS[entityType].has(key)
 	);
 	return kept.length > 0 ? (Object.fromEntries(kept) as CustomMetaDataJsonFields) : undefined;
+}
+
+/** The value of the first tag called `name` in a `customGQLTags` column, or undefined. */
+function columnTag(raw: string | null, id: string, name: string): string | undefined {
+	if (raw === null) {
+		return undefined;
+	}
+	const parsed = parseJson(raw, 'customGQLTags', id);
+	if (Array.isArray(parsed)) {
+		const found = parsed.find((p) => p !== null && typeof p === 'object' && p.name === name);
+		return typeof found?.value === 'string' ? found.value : undefined;
+	}
+	if (parsed !== null && typeof parsed === 'object') {
+		const value = (parsed as Record<string, unknown>)[name];
+		const first = Array.isArray(value) ? value[0] : value;
+		return typeof first === 'string' ? first : undefined;
+	}
+	return undefined;
+}
+
+/**
+ * The key id a row is under (none: the original), checked against the keys the caller holds. A row under
+ * a key the caller lacks refuses the whole artifact as `decrypt-failed` (DRIVE_STATE_ARTIFACT.md, "Drive
+ * key versions"): the drive then syncs from its transactions.
+ */
+function heldKeyId(row: { id: string; customGQLTags: string | null }, driveKey: DriveKey): string | undefined {
+	const raw = columnTag(row.customGQLTags, row.id, 'Drive-Key-Id')?.toLowerCase();
+	const keyId = raw === 'original' ? undefined : raw;
+	if (driveKey instanceof RingDriveKey) {
+		if (!driveKey.ring.byId(keyId)) {
+			refuse('decrypt-failed', `row ${row.id} is under drive key ${keyId}, which the key given does not hold`);
+		}
+	} else if (keyId !== undefined) {
+		refuse('decrypt-failed', `row ${row.id} is under drive key ${keyId}, and the key given has no other keys`);
+	}
+	return keyId;
+}
+
+function jsonField(row: { id: string; customJsonMetadata: string | null }, name: string): unknown {
+	const parsed = parseJson(row.customJsonMetadata ?? '{}', 'customJsonMetadata', row.id);
+	return parsed !== null && typeof parsed === 'object' ? (parsed as Record<string, unknown>)[name] : undefined;
 }
 
 function metadataTxId(row: { id: string; metadataTxId: string | null }) {
@@ -239,6 +287,7 @@ export function publicFileFromRow(row: DriveStateFileRow): ArFSPublicFile {
 }
 
 export function privateFolderFromRow(row: DriveStateFolderRow, driveKey: DriveKey): ArFSPrivateFolder {
+	heldKeyId(row, driveKey);
 	return convert(row, () => {
 		const folder = new ArFSPrivateFolder(
 			'',
@@ -264,7 +313,16 @@ export function privateFolderFromRow(row: DriveStateFolderRow, driveKey: DriveKe
 }
 
 export async function privateFileFromRow(row: DriveStateFileRow, driveKey: DriveKey): Promise<ArFSPrivateFile> {
-	const fileKey = await convert(row, () => deriveFileKey(row.id, driveKey));
+	const keyId = heldKeyId(row, driveKey);
+	const fileKey = await convert(row, async () => {
+		// The key of the data when the metadata is under a newer key than the data
+		const rawDataKey = row.customJsonMetadata === null ? undefined : jsonField(row, 'dataKey');
+		if (typeof rawDataKey === 'string') {
+			return new EntityKey(Buffer.from(unb64u(rawDataKey)));
+		}
+		const version = driveKey instanceof RingDriveKey ? driveKey.ring.byId(keyId) : undefined;
+		return deriveFileKey(row.id, version ? new EntityKey(Buffer.from(version.bytes)) : driveKey);
+	});
 	return convert(row, () => {
 		const file = new ArFSPrivateFile(
 			'',

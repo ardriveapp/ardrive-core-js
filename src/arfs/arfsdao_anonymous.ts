@@ -36,7 +36,7 @@ import {
 	ArFSPublicFolder
 } from './arfs_entities';
 import { PrivateKeyData } from './private_key_data';
-import { RingDriveKey, checkDataKey, driveKeyForWriting } from './drive_key_ring_resolver';
+import { RingDriveKey, checkDataKey, driveKeyForReading, driveKeyForWriting } from './drive_key_ring_resolver';
 import { CipherIVQueryResult } from '../types/cipher_iv_query_result';
 import { CIPHER_AES_256_CTR } from '../utils/crypto';
 import {
@@ -195,6 +195,28 @@ export class ArFSDAOAnonymous extends ArFSDAOType {
 			cipher: dataTx.cipher,
 			dataKeyIdTag: dataTx.driveKeyId
 		});
+	}
+
+	/**
+	 * The key to read a drive's Drive State with: the ring the key given opens, so that an artifact and its
+	 * rows are opened with the key each names. Never refuses an earlier key. When the drive's records cannot
+	 * be read the key is returned as it was, which reads as before.
+	 */
+	public async driveKeyForReading(driveId: DriveID, driveKey: DriveKey, owner?: ArweaveAddress): Promise<DriveKey> {
+		if (driveKey instanceof RingDriveKey) {
+			return driveKey;
+		}
+		try {
+			return await driveKeyForReading({
+				gatewayApi: this.gatewayApi,
+				driveId: `${driveId}`,
+				owner: `${owner ?? (await this.getOwnerForDriveId(driveId))}`,
+				driveKey
+			});
+		} catch (e) {
+			console.error(`[drive-state] ${driveId}: could not read the drive's keys, using the key given: ${e}`);
+			return driveKey;
+		}
 	}
 
 	public async getOwnerForDriveId(driveId: DriveID): Promise<ArweaveAddress> {
