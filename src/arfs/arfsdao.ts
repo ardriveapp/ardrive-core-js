@@ -211,6 +211,11 @@ import { DriveSignatureInfo, DriveSignatureType } from '../types/types';
 import { errorMessage } from '../utils/error_message';
 import { parseDriveSignatureType } from '../utils/common_browser';
 import { openDriveWithPassword } from './drive_key_candidates';
+import {
+	DrivePasswordChangedError,
+	fetchDriveKeyRecords,
+	openDriveKeyRecordsWithPassword
+} from './drive_key_ring_resolver';
 import { DRIVE_KEY_ARGON2ID_V1 } from '../utils/drive_key_argon2id';
 import { EntityDecryptionError, InvalidFileStateException } from '../types/exceptions';
 import { privateEntitiesFromContents } from '../drive_state/drive_state_entities';
@@ -2317,14 +2322,45 @@ export class ArFSDAO extends ArFSDAOAnonymous implements IArFSDAO {
 		if (tag(gqlTagNameRecord.drivePrivacy) === 'public') {
 			throw new Error('Drive is public');
 		}
-		const cipherIV = tag(gqlTagNameRecord.cipherIv);
+		let cipherIV = tag(gqlTagNameRecord.cipherIv);
 		if (!cipherIV) {
 			throw new Error('Target private drive has no "Cipher-IV" tag!');
 		}
-		const cipher = tag('Cipher') ?? undefined;
+		let cipher = tag('Cipher') ?? undefined;
 
 		const signatureInfo = await this.getDriveSignatureInfo(driveId, owner);
-		const data = await this.gatewayApi.getTxData(TxID(node.id));
+
+		// A drive whose password was changed: the password opens its drive-key records, and so every key.
+		const records = await fetchDriveKeyRecords(this.gatewayApi, `${driveId}`, `${owner}`);
+		const ringKey = await openDriveKeyRecordsWithPassword({ password, wallet, driveId: `${driveId}`, records });
+		if (ringKey) {
+			return ringKey;
+		}
+
+		// Its first entry is under the original key whatever was written since: an old password opens that
+		// one, and is told the password changed rather than that it is wrong.
+		let data: Buffer;
+		if (records.length > 0) {
+			const earliest = await this.gatewayApi.gqlRequest(
+				buildQuery({
+					tags: [
+						{ name: 'Drive-Id', value: `${driveId}` },
+						{ name: 'Entity-Type', value: 'drive' }
+					],
+					owner,
+					sort: ASCENDING_ORDER,
+					first: 1
+				})
+			);
+			assertDriveEdgesFound(driveId, earliest.edges);
+			const first = earliest.edges[0].node;
+			const firstTag = (name: string) => first.tags.find((t) => t.name === name)?.value;
+			cipherIV = firstTag(gqlTagNameRecord.cipherIv) ?? cipherIV;
+			cipher = firstTag('Cipher') ?? undefined;
+			data = await this.gatewayApi.getTxData(TxID(first.id));
+		} else {
+			data = await this.gatewayApi.getTxData(TxID(node.id));
+		}
 
 		const opened = await openDriveWithPassword({
 			password,
@@ -2339,6 +2375,9 @@ export class ArFSDAO extends ArFSDAOAnonymous implements IArFSDAO {
 		});
 		if (!opened) {
 			throw new Error('Incorrect password: it could not decrypt the target private drive!');
+		}
+		if (records.length > 0) {
+			throw new DrivePasswordChangedError(`${driveId}`);
 		}
 		return opened.driveKey;
 	}

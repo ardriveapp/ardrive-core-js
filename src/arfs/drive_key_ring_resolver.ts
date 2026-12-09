@@ -1,4 +1,8 @@
 import { buildQuery } from '../utils/query';
+import { parse as uuidParse } from 'uuid';
+import { JWKWallet } from '../jwk_wallet';
+import { generateWalletSignatureV2 } from '../utils/crypto';
+import { DRIVE_KEY_ARGON2ID_V1, stretchDrivePassword } from '../utils/drive_key_argon2id';
 import { GatewayAPI } from '../utils/gateway_api';
 import { DriveKey, TxID } from '../types';
 import { VersionedDriveKey, isVersionedDriveKey } from '../types/entity_key';
@@ -10,6 +14,7 @@ import {
 	DriveKeyRing,
 	DriveKeyVersion,
 	OpenedDriveKeyRecord,
+	driveKeyVersionFromStretched,
 	openDriveKeyRecord
 } from './drive_key_versions';
 
@@ -258,4 +263,51 @@ export async function openWithDriveKey<T>(params: {
 		throw new DriveKeyNotHeldError(params.driveId, hint);
 	}
 	throw lastError;
+}
+
+/** The password given made a drive's original key, but the drive's password was changed since. */
+export class DrivePasswordChangedError extends Error {
+	constructor(readonly driveId: string) {
+		super(`The password of drive ${driveId} was changed. Use the new password.`);
+		this.name = 'DrivePasswordChangedError';
+	}
+}
+
+/**
+ * The ring a password opens from a drive's `drive-key` records: for each record, the key the password
+ * makes under the record's `Drive-Key-Id` (Argon2id of the password, then HKDF with the wallet's v2
+ * signature of the drive), tried on that record. Undefined when it opens none.
+ *
+ * @throws {DrivePasswordHashError} when Argon2id could not run: the password is unchecked, not wrong
+ */
+export async function openDriveKeyRecordsWithPassword(params: {
+	password: string;
+	wallet: JWKWallet;
+	driveId: string;
+	records: DriveKeyRecordTx[];
+}): Promise<RingDriveKey | undefined> {
+	const { password, wallet, driveId, records } = params;
+	if (records.length === 0 || password.length === 0) return undefined;
+	const signingKey = Buffer.concat([Buffer.from('drive'), Buffer.from(uuidParse(driveId) as Uint8Array)]);
+	const walletSignature = await generateWalletSignatureV2(wallet.getPrivateKey(), signingKey);
+	const stretched = await stretchDrivePassword(password, `${await wallet.getAddress()}`);
+
+	const opened: [DriveKeyVersion, OpenedDriveKeyRecord][] = [];
+	for (const r of records) {
+		let key: DriveKeyVersion;
+		try {
+			key = driveKeyVersionFromStretched({ stretched, walletSignature, driveId, keyId: r.keyId });
+		} catch {
+			continue;
+		}
+		try {
+			opened.push([key, openDriveKeyRecord({ driveId, key, iv: r.iv, data: r.data })]);
+		} catch (e) {
+			if (!(e instanceof DriveKeyRecordError)) throw e;
+		}
+	}
+	if (opened.length === 0) return undefined;
+	const ring = DriveKeyRing.fromRecords(opened);
+	const whole = records.every((r) => ring.byId(r.keyId) !== undefined);
+	return new RingDriveKey(ring, whole, DriveSignatureType.v2, DRIVE_KEY_ARGON2ID_V1);
 }
