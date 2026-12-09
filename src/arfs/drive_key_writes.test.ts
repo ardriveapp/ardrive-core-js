@@ -435,9 +435,11 @@ describe('private writes to a drive whose password was changed', () => {
 		expect(reads[0].protection.ring?.current.id).to.equal(k1Id);
 	});
 
-	it('driveKeyForWriting passes a converted key straight through', async () => {
+	it('driveKeyForWriting takes a converted key again, to the same ring', async () => {
 		const once = await dao.driveKeyForWriting(EID(driveId), asDriveKey(k1));
 		expect(once).to.be.instanceOf(RingDriveKey);
-		expect(await dao.driveKeyForWriting(EID(driveId), once)).to.equal(once);
+		const again = (await dao.driveKeyForWriting(EID(driveId), once)) as RingDriveKey;
+		expect(again.keyData.equals(once.keyData)).to.be.true;
+		expect(again.ring.keys.map((k) => k.id)).to.deep.equal((once as RingDriveKey).ring.keys.map((k) => k.id));
 	});
 });

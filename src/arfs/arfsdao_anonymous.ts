@@ -153,15 +153,15 @@ export class ArFSDAOAnonymous extends ArFSDAOType {
 
 	/**
 	 * The key every write to a private drive must use: the drive's newest, carrying the rest of its ring
-	 * (ArweaveFS.md, "Drive key versions"). Idempotent: a key already converted passes straight through.
+	 * (ArweaveFS.md, "Drive key versions"). A key already converted is checked again, against records at
+	 * most a minute old.
 	 *
 	 * @param owner The drive's owner, who published its `drive-key` records. Looked up when omitted.
 	 * @throws {DriveKeyOutdatedError} when the drive's password was changed and the key given is not its newest
 	 */
 	public async driveKeyForWriting(driveId: DriveID, driveKey: DriveKey, owner?: ArweaveAddress): Promise<DriveKey> {
-		if (driveKey instanceof RingDriveKey) {
-			return driveKey;
-		}
+		// A key already converted is checked again: a ring opened with an earlier password is not whole,
+		// and a password changed since leaves any ring behind
 		return driveKeyForWriting({
 			gatewayApi: this.gatewayApi,
 			driveId: `${driveId}`,

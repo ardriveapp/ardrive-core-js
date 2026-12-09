@@ -1,5 +1,5 @@
 import { expect } from 'chai';
-import { restore, stub } from 'sinon';
+import { SinonStub, restore, stub } from 'sinon';
 import { v4 as uuidv4, parse as uuidParse } from 'uuid';
 import { fakeArweave } from '../../tests/stubs';
 import { JWKWallet } from '../jwk_wallet';
@@ -122,6 +122,48 @@ describe('getPrivateDriveKey on a drive whose password was changed', function ()
 		let error: unknown;
 		try {
 			await dao.getPrivateDriveKey(driveId as never, oldPassword);
+		} catch (e) {
+			error = e;
+		}
+		expect(error).to.be.instanceOf(DrivePasswordChangedError);
+	});
+
+	it('a password from between two changes is told the password changed', async () => {
+		const k2Id = 'b7a4d9e2-15c3-4e88-a0f6-92d1c3b5e7f4';
+		const signature = await generateWalletSignatureV2(
+			wallet.getPrivateKey(),
+			Buffer.concat([Buffer.from('drive'), Buffer.from(uuidParse(driveId) as Uint8Array)])
+		);
+		const stretched = await stretchDrivePassword('the third password', `${await wallet.getAddress()}`);
+		const k2 = driveKeyVersionFromStretched({ stretched, walletSignature: signature, driveId, keyId: k2Id });
+		const records = [
+			{ key: k1, earlier: [k0] },
+			{ key: k2, earlier: [k0, k1] }
+		].map(({ key, earlier }) => {
+			const sealed = sealDriveKeyRecord({ driveId, key, earlier });
+			const id = `record-${key.id}`.slice(0, 43).padEnd(43, '0');
+			data.set(id, Buffer.from(sealed.data));
+			return {
+				id,
+				tags: [
+					{ name: 'Entity-Type', value: 'drive-key' },
+					{ name: 'Drive-Id', value: driveId },
+					{ name: 'Drive-Key-Id', value: key.id },
+					{ name: 'Cipher-IV', value: Buffer.from(sealed.iv).toString('base64') }
+				]
+			} as GQLNodeInterface;
+		});
+		const first = await driveNode('drive-first'.padEnd(43, '0'), k0);
+		const latest = await driveNode('drive-third'.padEnd(43, '0'), k2);
+		const gatewayApi = (dao as unknown as { gatewayApi: GatewayAPI }).gatewayApi;
+		(gatewayApi.gqlRequest as unknown as SinonStub).callsFake(async ({ query }: { query: string }) => {
+			if (query.includes('"drive-key"')) return page(records);
+			return page([query.includes('HEIGHT_ASC') ? first : latest]);
+		});
+
+		let error: unknown;
+		try {
+			await dao.getPrivateDriveKey(driveId as never, newPassword);
 		} catch (e) {
 			error = e;
 		}

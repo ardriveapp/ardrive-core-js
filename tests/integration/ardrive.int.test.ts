@@ -2086,6 +2086,8 @@ describe('ArDrive class - integrated', () => {
 
 			beforeEach(() => {
 				stub(arfsDao, 'getPrivateFile').returns(stubPrivateFile({ fileName: stubFileName }));
+				// Every write checks the drive's key records, which its owner wrote
+				stub(arfsDao, 'getOwnerForDriveId').resolves(walletOwner);
 				stub(arfsDao, 'getPrivateEntityNamesInFolder').resolves([stubFileName, conflictingName]);
 			});
 
@@ -2295,6 +2297,8 @@ describe('ArDrive class - integrated', () => {
 
 			beforeEach(() => {
 				stub(arfsDao, 'getPrivateFolder').returns(stubPrivateFolder({ folderName: stubFileName }));
+				// Every write checks the drive's key records, which its owner wrote
+				stub(arfsDao, 'getOwnerForDriveId').resolves(walletOwner);
 				stub(arfsDao, 'getPrivateEntityNamesInFolder').resolves([stubFileName, conflictingName]);
 			});
 

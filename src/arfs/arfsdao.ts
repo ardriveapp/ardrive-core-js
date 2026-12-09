@@ -2390,6 +2390,8 @@ export class ArFSDAO extends ArFSDAOAnonymous implements IArFSDAO {
 		const records = await fetchDriveKeyRecords(this.gatewayApi, `${driveId}`, `${owner}`);
 		const ringKey = await openDriveKeyRecordsWithPassword({ password, wallet, driveId: `${driveId}`, records });
 		if (ringKey) {
+			// A password from between two changes opens only the records up to it
+			if (!ringKey.whole) throw new DrivePasswordChangedError(`${driveId}`);
 			return ringKey;
 		}
 

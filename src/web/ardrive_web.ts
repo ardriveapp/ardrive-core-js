@@ -21,6 +21,7 @@ import { ArFSPublicFolderTransactionData, ArFSPrivateFolderTransactionData } fro
 import { TxID } from '../types';
 import type { CustomMetaDataJsonFields } from '../types/custom_metadata_types';
 import Arweave from 'arweave';
+import { bufferTob64Url } from '../utils/wallet_utils';
 import type { ArDriveSigner } from './ardrive_signer';
 import { TurboWeb, TurboSettings } from './turbo_web';
 import { DEFAULT_APP_NAME, DEFAULT_APP_VERSION, defaultArweaveGatewayPath } from '../utils/constants';
@@ -360,8 +361,11 @@ export class ArDriveWeb extends ArDriveAnonymous {
 	private async getOwnerAddress(): Promise<ArweaveAddress> {
 		// Derive address from public key
 		const arweave = Arweave.init({});
-		const publicKey = this.signer.publicKey;
-		const address = await arweave.wallets.ownerToAddress(publicKey.toString());
+		// The raw modulus: an owner is its base64url text, which the bytes' own toString() is not
+		const publicKey: Uint8Array | string = this.signer.publicKey;
+		const address = await arweave.wallets.ownerToAddress(
+			typeof publicKey === 'string' ? publicKey : bufferTob64Url(publicKey)
+		);
 		return new ArweaveAddress(address);
 	}
 

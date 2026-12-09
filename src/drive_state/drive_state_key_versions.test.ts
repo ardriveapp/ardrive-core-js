@@ -140,6 +140,12 @@ describe('drive state of a drive with key versions', () => {
 			expect(file.customMetaDataGqlTags).to.deep.equal({ Custom: 'kept' });
 		});
 
+		it('an empty dataKey is none: the key the row names', async () => {
+			const json = JSON.stringify({ dataKey: '' });
+			const file = await privateFileFromRow(fileRow(keyTag(k1Id), json), ringKey);
+			expect(file.fileKey.keyData.equals(await fileKeyOf(k1))).to.be.true;
+		});
+
 		it('a plain key on a drive without versions reads as before', async () => {
 			const file = await privateFileFromRow(fileRow(null, JSON.stringify({ custom: 1 })), plain(k0));
 			expect(file.fileKey.keyData.equals(await fileKeyOf(k0))).to.be.true;

@@ -5,7 +5,8 @@ import { CIPHER_AES_256_CTR, deriveFileKey, generateWalletSignatureV2 } from '..
 import { DRIVE_KEY_ARGON2ID_V1, stretchDrivePassword } from '../utils/drive_key_argon2id';
 import { DriveStateProtection } from '../drive_state/drive_state_envelope';
 import { GatewayAPI } from '../utils/gateway_api';
-import { DriveKey, FileKey, TxID } from '../types';
+import { DriveKey, FileKey, GQLNodeInterface, TxID } from '../types';
+import { RevisionOrderFields, isSameBlockLaterRevision } from '../utils/revision_order';
 import { VersionedDriveKey, getDriveKeyDerivation, getDriveSignatureType } from '../types/entity_key';
 import { DriveSignatureType } from '../types';
 import {
@@ -88,12 +89,22 @@ export interface ResolvedDriveKeyRing {
 	readonly outdated: boolean;
 }
 
-const resolved = new Map<string, Promise<ResolvedDriveKeyRing>>();
+const resolved = new Map<string, { ring: Promise<ResolvedDriveKeyRing>; at: number }>();
+
+/**
+ * How long a write trusts the drive's records as last read. Reads trust them for the whole process; a
+ * write past this reads them again, so a password changed elsewhere since is seen before it goes out.
+ */
+export const WRITE_RECORDS_MAX_AGE_MS = 60_000;
 
 /** Forgets every ring resolved so far: a password changed since is then seen. */
 export function clearDriveKeyRingCache(): void {
 	resolved.clear();
 	driveEntityKeyChecked.clear();
+}
+
+function resolvedId(params: { driveId: string; owner: string; driveKey: DriveKey }): string {
+	return `${params.owner}:${params.driveId}:${params.driveKey.keyData.toString('hex')}`;
 }
 
 /** The drive's `drive-key` records, as written by `owner`. Pages through all of them. */
@@ -177,17 +188,28 @@ export function resolveDriveKeyRing(params: {
 	if (driveKey instanceof RingDriveKey) {
 		return Promise.resolve({ ring: driveKey.ring, whole: driveKey.whole, outdated: false });
 	}
-	const id = `${params.owner}:${params.driveId}:${driveKey.keyData.toString('hex')}`;
-	let pending = resolved.get(id);
-	if (!pending) {
-		pending = fetchDriveKeyRecords(params.gatewayApi, params.driveId, params.owner).then((records) =>
-			ringFromRecords(params.driveId, driveKey.keyData, records)
-		);
-		// A failed read is not remembered: the next one tries again.
-		pending.catch(() => resolved.delete(id));
-		resolved.set(id, pending);
-	}
-	return pending;
+	return resolveFromRecords(params);
+}
+
+/** The ring the drive's records make with `driveKey`'s key bytes, read again once older than `maxAgeMs`. */
+function resolveFromRecords(
+	params: { gatewayApi: GatewayAPI; driveId: string; owner: string; driveKey: DriveKey },
+	maxAgeMs = Infinity
+): Promise<ResolvedDriveKeyRing> {
+	const { driveKey } = params;
+	const id = resolvedId(params);
+	const held = resolved.get(id);
+	if (held && Date.now() - held.at <= maxAgeMs) return held.ring;
+	const ring = fetchDriveKeyRecords(params.gatewayApi, params.driveId, params.owner).then((records) =>
+		ringFromRecords(params.driveId, driveKey.keyData, records)
+	);
+	const entry = { ring, at: Date.now() };
+	// A failed read is not remembered: the next one tries again.
+	ring.catch(() => {
+		if (resolved.get(id) === entry) resolved.delete(id);
+	});
+	resolved.set(id, entry);
+	return ring;
 }
 
 /**
@@ -223,17 +245,15 @@ export async function driveKeyForWriting(params: {
 	owner: string;
 	driveKey: DriveKey;
 }): Promise<RingDriveKey> {
-	const { ring, whole, outdated } = await resolveDriveKeyRing(params);
-	if (outdated || !whole) {
+	const { driveKey } = params;
+	// Every write checks the records as of the last minute, a ring already resolved included: it is
+	// checked by its newest key, which a password changed elsewhere since leaves behind.
+	const { ring, whole, outdated } = await resolveFromRecords(params, WRITE_RECORDS_MAX_AGE_MS);
+	if (outdated || !whole || (driveKey instanceof RingDriveKey && ring.current.id !== driveKey.ring.current.id)) {
 		throw new DriveKeyOutdatedError(params.driveId);
 	}
-	const { driveKey } = params;
-	if (!(driveKey instanceof RingDriveKey)) {
-		await assertRingHasDriveEntityKey(params, ring);
-	}
-	return driveKey instanceof RingDriveKey
-		? driveKey
-		: new RingDriveKey(ring, whole, getDriveSignatureType(driveKey), getDriveKeyDerivation(driveKey));
+	await assertRingHasDriveEntityKey(params, ring);
+	return new RingDriveKey(ring, whole, getDriveSignatureType(driveKey), getDriveKeyDerivation(driveKey));
 }
 
 /** A drive's newest entity names a key its records, as read, don't hold: they aren't indexed yet. */
@@ -247,8 +267,11 @@ export class DriveKeyRecordsUnreadError extends Error {
 	}
 }
 
-/** Drives whose newest entity was found to name a key on the ring, by owner:drive:current key id. */
-const driveEntityKeyChecked = new Set<string>();
+/**
+ * When each drive's newest entity was last found to name a key on the ring, by owner:drive:current key
+ * id. Trusted for {@link WRITE_RECORDS_MAX_AGE_MS}, as the records are.
+ */
+const driveEntityKeyChecked = new Map<string, number>();
 
 /**
  * A password change rewrites the drive entity under the new key, tagged `Drive-Key-Id`. A gateway that
@@ -260,22 +283,37 @@ async function assertRingHasDriveEntityKey(
 	ring: DriveKeyRing
 ): Promise<void> {
 	const checked = `${params.owner}:${params.driveId}:${ring.current.id}`;
-	if (driveEntityKeyChecked.has(checked)) return;
+	const at = driveEntityKeyChecked.get(checked);
+	if (at !== undefined && Date.now() - at <= WRITE_RECORDS_MAX_AGE_MS) return;
 	const result = await params.gatewayApi.gqlRequest(
 		buildQuery({
 			tags: [
 				{ name: 'Drive-Id', value: params.driveId },
 				{ name: 'Entity-Type', value: 'drive' }
 			],
-			owner: params.owner as never
+			owner: params.owner as never,
+			first: NEWEST_REVISIONS_LOOKUP
 		})
 	);
-	const named = result.edges[0]?.node.tags.find((t) => t.name === DRIVE_KEY_ID_TAG)?.value;
+	// Newest first, except that within the newest block the later Unix-Time wins, as the entity builders pick
+	let newest = result.edges[0]?.node;
+	for (const { node } of result.edges.slice(1)) {
+		if (newest && isSameBlockLaterRevision(revisionOrderOf(node), revisionOrderOf(newest))) newest = node;
+	}
+	const named = newest?.tags.find((t) => t.name === DRIVE_KEY_ID_TAG)?.value;
 	if (named !== undefined && !ring.byId(named)) {
-		resolved.delete(`${params.owner}:${params.driveId}:${params.driveKey.keyData.toString('hex')}`);
+		resolved.delete(resolvedId(params));
 		throw new DriveKeyRecordsUnreadError(params.driveId);
 	}
-	driveEntityKeyChecked.add(checked);
+	driveEntityKeyChecked.set(checked, Date.now());
+}
+
+/** Revisions read to find a drive's newest: enough to hold every one in its newest block. */
+const NEWEST_REVISIONS_LOOKUP = 100;
+
+function revisionOrderOf(node: GQLNodeInterface): RevisionOrderFields {
+	const unixTime = node.tags.find((t) => t.name === 'Unix-Time')?.value;
+	return { blockHeight: node.block?.height, unixTime: unixTime === undefined ? undefined : Number(unixTime) };
 }
 
 /**
@@ -426,10 +464,21 @@ export async function checkDataKey(params: {
 	const makes = async (key: DriveKey) => (await deriveFileKey(fileId, key)).keyData.equals(fileKey.keyData);
 	// No shortcut for untagged data: it is under the original key, which the key given need not be.
 	// The drive's records are read once per process.
-	const { ring } = await resolveDriveKeyRing(params);
-	const version = ring.byId(dataKeyIdTag);
-	if (!version) throw new DriveKeyNotHeldError(params.driveId, dataKeyIdTag);
-	if (!(await makes(new VersionedDriveKey(Buffer.from(version.bytes), DriveSignatureType.v2)))) {
-		throw new DataKeyMismatchError(params.dataTxId, dataKeyIdTag);
+	const check = async () => {
+		const { ring } = await resolveDriveKeyRing(params);
+		const version = ring.byId(dataKeyIdTag);
+		if (!version) throw new DriveKeyNotHeldError(params.driveId, dataKeyIdTag);
+		if (!(await makes(new VersionedDriveKey(Buffer.from(version.bytes), DriveSignatureType.v2)))) {
+			throw new DataKeyMismatchError(params.dataTxId, dataKeyIdTag);
+		}
+	};
+	try {
+		await check();
+	} catch (e) {
+		if (!(e instanceof DriveKeyNotHeldError || e instanceof DataKeyMismatchError)) throw e;
+		// Records read before the gateway indexed them all give a ring without the key: read them again
+		// before refusing.
+		resolved.delete(resolvedId(params));
+		await check();
 	}
 }

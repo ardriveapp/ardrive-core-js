@@ -13,6 +13,7 @@ import {
 	DriveKeyOutdatedError,
 	DriveKeyRecordsUnreadError,
 	RingDriveKey,
+	WRITE_RECORDS_MAX_AGE_MS,
 	checkDataKey,
 	clearDriveKeyRingCache,
 	driveKeyForWriting,
@@ -203,6 +204,14 @@ describe('drive key rings', () => {
 				expect(await rejection(check(k1, k2, k2Id))).to.be.instanceOf(DriveKeyNotHeldError);
 			});
 
+			it('records read before the gateway had them all are read again before a refusal', async () => {
+				gqlRequest.resolves({ pageInfo: { hasNextPage: false }, edges: [] });
+				expect(await rejection(check(k2, k0))).to.be.instanceOf(DataKeyMismatchError);
+
+				gqlRequest.resolves(recordNodes);
+				await check(k2, k0);
+			});
+
 			it('GCM data checks itself', async () => {
 				await check(k2, k0, k1Id, 'AES256-GCM');
 				expect(gqlRequest.callCount).to.equal(0);
@@ -309,6 +318,61 @@ describe('drive key rings', () => {
 				gatewayHas(recordNodes, driveEntity(k2Id));
 				const writing = await driveKeyForWriting({ gatewayApi, driveId, owner, driveKey: asDriveKey(k2) });
 				expect(writing.ring.current.id).to.equal(k2Id);
+			});
+
+			it('a write over a minute after the last check reads the records again', async () => {
+				const onlyK1 = { ...recordNodes, edges: recordNodes.edges.slice(0, 1) };
+				gatewayHas(onlyK1, driveEntity(k1Id));
+				const writing = await driveKeyForWriting({ gatewayApi, driveId, owner, driveKey: asDriveKey(k1) });
+				expect(writing.ring.current.id).to.equal(k1Id);
+
+				// Another device changes the password again
+				gatewayHas(recordNodes, driveEntity(k2Id));
+				const now = Date.now();
+				stub(Date, 'now').returns(now + WRITE_RECORDS_MAX_AGE_MS + 1);
+				for (const driveKey of [asDriveKey(k1), writing]) {
+					const error = await driveKeyForWriting({ gatewayApi, driveId, owner, driveKey }).then(
+						() => undefined,
+						(e) => e
+					);
+					expect(error).to.be.instanceOf(DriveKeyOutdatedError);
+				}
+			});
+
+			it('a ring a password between two changes opened is not written with', async () => {
+				gatewayHas(recordNodes, driveEntity(k2Id));
+				const partial = new RingDriveKey(ringFromRecords(driveId, k1.bytes, [r1, r2]).ring, false);
+				const error = await driveKeyForWriting({ gatewayApi, driveId, owner, driveKey: partial }).then(
+					() => undefined,
+					(e) => e
+				);
+				expect(error).to.be.instanceOf(DriveKeyOutdatedError);
+			});
+
+			it('the newest revision in the newest block is the one checked', async () => {
+				const onlyK1 = { ...recordNodes, edges: recordNodes.edges.slice(0, 1) };
+				const revision = (id: string, keyId: string, unixTime: number) => ({
+					cursor: id,
+					node: {
+						id,
+						block: { height: 5 },
+						tags: [
+							{ name: 'Entity-Type', value: 'drive' },
+							{ name: 'Unix-Time', value: `${unixTime}` },
+							{ name: 'Drive-Key-Id', value: keyId }
+						]
+					} as GQLNodeInterface
+				});
+				// The gateway lists K1's revision first, though K2's is later in the same block
+				gatewayHas(onlyK1, {
+					pageInfo: { hasNextPage: false },
+					edges: [revision('drive-k1', k1Id, 100), revision('drive-k2', k2Id, 200)]
+				});
+				const error = await driveKeyForWriting({ gatewayApi, driveId, owner, driveKey: asDriveKey(k1) }).then(
+					() => undefined,
+					(e) => e
+				);
+				expect(error).to.be.instanceOf(DriveKeyRecordsUnreadError);
 			});
 
 			it('a drive never changed writes as before', async () => {

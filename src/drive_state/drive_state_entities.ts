@@ -317,7 +317,8 @@ export async function privateFileFromRow(row: DriveStateFileRow, driveKey: Drive
 	const fileKey = await convert(row, async () => {
 		// The key of the data when the metadata is under a newer key than the data
 		const rawDataKey = row.customJsonMetadata === null ? undefined : jsonField(row, 'dataKey');
-		if (typeof rawDataKey === 'string') {
+		// An empty one is none, as the GraphQL builder reads it
+		if (typeof rawDataKey === 'string' && rawDataKey.length > 0) {
 			return new EntityKey(Buffer.from(unb64u(rawDataKey)));
 		}
 		const version = driveKey instanceof RingDriveKey ? driveKey.ring.byId(keyId) : undefined;
