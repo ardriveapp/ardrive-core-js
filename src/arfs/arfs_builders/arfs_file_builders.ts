@@ -19,6 +19,9 @@ import { ArFSPublicFile, ArFSPrivateFile } from '../arfs_entities';
 import { ArFSFileOrFolderBuilder } from './arfs_builders';
 import { GatewayAPI } from '../../utils/gateway_api';
 import { FileBuilderValidation, InvalidFileStateException } from '../../types/exceptions';
+import { openWithDriveKey } from '../drive_key_ring_resolver';
+import { unb64u } from '../drive_key_versions';
+import { EntityKey } from '../../types/entity_key';
 export interface FileMetaDataTransactionData extends EntityMetaDataTransactionData {
 	// FIXME: do we need our safe types here? This interface refers to a JSON with primitive types
 	name: string;
@@ -92,7 +95,9 @@ export abstract class ArFSFileBuilder<T extends ArFSPublicFile | ArFSPrivateFile
 		// Pin fields (first-class / intentionally-null) — keep them out of customMetaData.
 		'pinnedDataOwner',
 		'thumbnail',
-		'assignedNames'
+		'assignedNames',
+		// Drive key versions: the data's own file key, never custom metadata (it is a secret).
+		'dataKey'
 	];
 
 	// CORE-6: Enumerates which required top-level (pre-decryption) properties are absent, so
@@ -260,15 +265,26 @@ export class ArFSPrivateFileBuilder extends ArFSFileBuilder<ArFSPrivateFile> {
 		) {
 			const txData = await this.getDataForTxID(this.txId);
 			const dataBuffer = Buffer.from(txData);
-			const fileKey = this.fileKey ?? (await deriveFileKey(`${this.fileId}`, this.driveKey));
-
-			if (!fileKey) {
-				throw new InvalidFileStateException(['fileKey']);
-			}
-
-			const decryptedFileBuffer: Buffer = await fileDecrypt(this.cipherIV, fileKey, dataBuffer, this.cipher);
+			const cipherIV = this.cipherIV;
+			const cipher = this.cipher;
+			const open = async (key: FileKey) => ({ key, data: await fileDecrypt(cipherIV, key, dataBuffer, cipher) });
+			const { key: metaDataKey, data: decryptedFileBuffer } = this.fileKey
+				? await open(this.fileKey)
+				: (
+						await openWithDriveKey({
+							gatewayApi: this.gatewayApi,
+							driveId: `${this.driveId}`,
+							owner: this.txOwner ?? (this.owner ? `${this.owner}` : undefined),
+							driveKey: this.driveKey,
+							hint: this.driveKeyIdTag,
+							attempt: async (key) => open(await deriveFileKey(`${this.fileId}`, key))
+						})
+					).result;
 			const decryptedFileString: string = BufferToString(decryptedFileBuffer);
 			const decryptedFileJSON: FileMetaDataTransactionData = await JSON.parse(decryptedFileString);
+			// The data's own file key when the metadata was written under a newer drive key than the data.
+			const dataKey = typeof decryptedFileJSON.dataKey === 'string' ? decryptedFileJSON.dataKey : undefined;
+			const fileKey = dataKey ? new EntityKey(Buffer.from(unb64u(dataKey))) : metaDataKey;
 
 			// Get fields from data JSON
 			this.name = decryptedFileJSON.name;

@@ -1,0 +1,229 @@
+import { expect } from 'chai';
+import { restore, stub } from 'sinon';
+import { fakeArweave } from '../../tests/stubs';
+import { DriveSignatureType, GQLNodeInterface, GQLTransactionsResultInterface } from '../types';
+import { EntityKey, VersionedDriveKey } from '../types/entity_key';
+import { gatewayUrlForArweave } from '../utils/common';
+import { deriveFileKey, fileEncrypt } from '../utils/crypto';
+import { GatewayAPI } from '../utils/gateway_api';
+import { ArFSPrivateFileBuilder } from './arfs_builders/arfs_file_builders';
+import {
+	DriveKeyNotHeldError,
+	DriveKeyOutdatedError,
+	RingDriveKey,
+	clearDriveKeyRingCache,
+	driveKeyForWriting,
+	ringFromRecords
+} from './drive_key_ring_resolver';
+import { DriveKeyVersion, ORIGINAL_DRIVE_KEY_ID, b64u, sealDriveKeyRecord } from './drive_key_versions';
+
+/**
+ * A drive whose password was changed once: the original key K0, then K1, whose record lists K0.
+ * Callers pass one key, as before; what each key reads and may write follows ArweaveFS.md,
+ * "Drive key versions".
+ */
+describe('drive key rings', () => {
+	const driveId = '6939b9e0-cc98-42cb-bae0-5888eca78885';
+	const owner = 'drive-owner-address-000000000000000000000000';
+	const k1Id = '3f0e6c1a-8d2b-4f57-9a61-0c5d7e2b4a10';
+	const k2Id = 'b7a4d9e2-15c3-4e88-a0f6-92d1c3b5e7f4';
+	const k0 = new DriveKeyVersion(ORIGINAL_DRIVE_KEY_ID, new Uint8Array(32).fill(1));
+	const k1 = new DriveKeyVersion(k1Id, new Uint8Array(32).fill(2));
+	const k2 = new DriveKeyVersion(k2Id, new Uint8Array(32).fill(3));
+	const asDriveKey = (k: DriveKeyVersion) => new VersionedDriveKey(Buffer.from(k.bytes), DriveSignatureType.v2);
+
+	const record = (key: DriveKeyVersion, earlier: DriveKeyVersion[]) => {
+		const sealed = sealDriveKeyRecord({ driveId, key, earlier });
+		return { txId: `record-${key.id}`, keyId: key.id, iv: sealed.iv, data: sealed.data };
+	};
+	const r1 = record(k1, [k0]);
+	const r2 = record(k2, [k0, k1]);
+
+	describe('from records', () => {
+		it('the newest key opens its record and holds every key', () => {
+			const { ring, whole, outdated } = ringFromRecords(driveId, k2.bytes, [r1, r2]);
+			expect(ring.keys.map((k) => k.id)).to.deep.equal([ORIGINAL_DRIVE_KEY_ID, k1Id, k2Id]);
+			expect(ring.current.id).to.equal(k2Id);
+			expect(whole).to.be.true;
+			expect(outdated).to.be.false;
+		});
+
+		it('a key between changes holds the keys before it, and is not whole', () => {
+			const { ring, whole } = ringFromRecords(driveId, k1.bytes, [r1, r2]);
+			expect(ring.current.id).to.equal(k1Id);
+			expect(whole).to.be.false;
+		});
+
+		it('the original key of a changed drive is outdated', () => {
+			const { ring, whole, outdated } = ringFromRecords(driveId, k0.bytes, [r1, r2]);
+			expect(ring.keys).to.have.length(1);
+			expect(whole).to.be.false;
+			expect(outdated).to.be.true;
+		});
+
+		it('a drive with no records is its one key', () => {
+			const { ring, whole, outdated } = ringFromRecords(driveId, k0.bytes, []);
+			expect(ring.hasVersions).to.be.false;
+			expect(whole).to.be.true;
+			expect(outdated).to.be.false;
+		});
+	});
+
+	describe('reading and writing', () => {
+		let gatewayApi: GatewayAPI;
+		let gqlRequest: sinon.SinonStub;
+		const entityData = new Map<string, Buffer>();
+
+		const recordNodes: GQLTransactionsResultInterface = {
+			pageInfo: { hasNextPage: false },
+			edges: [r1, r2].map((r) => ({
+				cursor: r.txId,
+				node: {
+					id: r.txId,
+					tags: [
+						{ name: 'Entity-Type', value: 'drive-key' },
+						{ name: 'Drive-Id', value: driveId },
+						{ name: 'Drive-Key-Id', value: r.keyId },
+						{ name: 'Cipher-IV', value: Buffer.from(r.iv).toString('base64') }
+					]
+				} as GQLNodeInterface
+			}))
+		};
+
+		/** A private file's metadata written under `key`, optionally carrying another key's file key as `dataKey`. */
+		async function fileNode(
+			name: string,
+			key: DriveKeyVersion,
+			dataUnder?: DriveKeyVersion
+		): Promise<GQLNodeInterface> {
+			const fileId = `${Buffer.from(name).toString('hex').padEnd(8, '0').slice(0, 8)}-0000-4000-8000-000000000000`;
+			const json: Record<string, unknown> = {
+				name,
+				size: 1,
+				lastModifiedDate: 1,
+				dataTxId: 'd'.repeat(43),
+				dataContentType: 'text/plain'
+			};
+			if (dataUnder) {
+				json.dataKey = b64u((await deriveFileKey(fileId, asDriveKey(dataUnder))).keyData);
+			}
+			const fileKey = await deriveFileKey(fileId, asDriveKey(key));
+			const sealed = await fileEncrypt(fileKey, Buffer.from(JSON.stringify(json)));
+			const id = `meta-${name}`.padEnd(43, '0');
+			entityData.set(id, sealed.data);
+			return {
+				id,
+				owner: { address: owner },
+				tags: [
+					{ name: 'App-Name', value: 'ArDrive-Web' },
+					{ name: 'ArFS', value: '0.15' },
+					{ name: 'Content-Type', value: 'application/octet-stream' },
+					{ name: 'Drive-Id', value: driveId },
+					{ name: 'Entity-Type', value: 'file' },
+					{ name: 'File-Id', value: fileId },
+					{ name: 'Parent-Folder-Id', value: '11111111-1111-4111-8111-111111111111' },
+					{ name: 'Unix-Time', value: '1700000000' },
+					{ name: 'Cipher', value: sealed.cipher },
+					{ name: 'Cipher-IV', value: sealed.cipherIV },
+					...(key.tagValue ? [{ name: 'Drive-Key-Id', value: key.tagValue }] : [])
+				]
+			} as GQLNodeInterface;
+		}
+
+		async function read(node: GQLNodeInterface, key: DriveKeyVersion) {
+			const builder = ArFSPrivateFileBuilder.fromArweaveNode(node, gatewayApi, asDriveKey(key));
+			stub(builder, 'getDataForTxID').callsFake(async (txId) => entityData.get(`${txId}`)!);
+			return builder.build(node);
+		}
+
+		beforeEach(() => {
+			clearDriveKeyRingCache();
+			gatewayApi = new GatewayAPI({
+				gatewayUrl: gatewayUrlForArweave(fakeArweave),
+				maxRetriesPerRequest: 1,
+				initialErrorDelayMS: 1
+			});
+			gqlRequest = stub(gatewayApi, 'gqlRequest').resolves(recordNodes);
+			stub(gatewayApi, 'getTxData').callsFake(async (txId) =>
+				Buffer.from([r1, r2].find((r) => r.txId === `${txId}`)!.data)
+			);
+		});
+		afterEach(() => restore());
+
+		it('the newest key reads what was written before the change and after it', async () => {
+			const before = await read(await fileNode('before', k0), k1);
+			const after = await read(await fileNode('after', k1), k1);
+			expect(before.name).to.equal('before');
+			expect(after.name).to.equal('after');
+			// The records were read once for the drive.
+			expect(gqlRequest.callCount).to.equal(1);
+		});
+
+		it('the tag is a hint: an entity without one still opens with any key on the ring', async () => {
+			const node = await fileNode('untagged', k1);
+			node.tags = node.tags.filter((t) => t.name !== 'Drive-Key-Id');
+			expect((await read(node, k2)).name).to.equal('untagged');
+		});
+
+		it("a file whose metadata is newer than its data downloads with the data's key", async () => {
+			const node = await fileNode('renamed', k1, k0);
+			const file = await read(node, k1);
+			const fileId = node.tags.find((t) => t.name === 'File-Id')!.value;
+			expect(file.fileKey.keyData.equals((await deriveFileKey(fileId, asDriveKey(k0))).keyData)).to.be.true;
+			expect(file).to.not.have.nested.property('customMetaData.metaDataJson.dataKey');
+		});
+
+		it('an unchanged drive costs no extra request', async () => {
+			gqlRequest.resolves({ pageInfo: { hasNextPage: false }, edges: [] });
+			await read(await fileNode('plain', k0), k0);
+			expect(gqlRequest.callCount).to.equal(0);
+		});
+
+		it('the original key reads what it wrote, and is told what it cannot read', async () => {
+			expect((await read(await fileNode('before', k0), k0)).name).to.equal('before');
+			let error: unknown;
+			try {
+				await read(await fileNode('after', k1), k0);
+			} catch (e) {
+				error = e;
+			}
+			expect(error).to.be.instanceOf(DriveKeyNotHeldError);
+			expect((error as Error).message).to.include(k1Id);
+		});
+
+		it('writes take the newest key, carrying the ring, and refuse an earlier one', async () => {
+			const writing = await driveKeyForWriting({ gatewayApi, driveId, owner, driveKey: asDriveKey(k2) });
+			expect(writing).to.be.instanceOf(RingDriveKey);
+			expect(writing.ring.current.id).to.equal(k2Id);
+			expect(writing.keyData.equals(Buffer.from(k2.bytes))).to.be.true;
+
+			// A key between the two changes reads, but is not the newest.
+			let between: unknown;
+			try {
+				await driveKeyForWriting({ gatewayApi, driveId, owner, driveKey: asDriveKey(k1) });
+			} catch (e) {
+				between = e;
+			}
+			expect(between).to.be.instanceOf(DriveKeyOutdatedError);
+
+			let error: unknown;
+			try {
+				await driveKeyForWriting({ gatewayApi, driveId, owner, driveKey: asDriveKey(k0) });
+			} catch (e) {
+				error = e;
+			}
+			expect(error).to.be.instanceOf(DriveKeyOutdatedError);
+		});
+
+		it('a key given as a plain EntityKey still opens the ring', async () => {
+			const node = await fileNode('before', k0);
+			const builder = ArFSPrivateFileBuilder.fromArweaveNode(
+				node,
+				gatewayApi,
+				new EntityKey(Buffer.from(k1.bytes))
+			);
+			stub(builder, 'getDataForTxID').callsFake(async (txId) => entityData.get(`${txId}`)!);
+			expect((await builder.build(node)).name).to.equal('before');
+		});
+	});
+});
