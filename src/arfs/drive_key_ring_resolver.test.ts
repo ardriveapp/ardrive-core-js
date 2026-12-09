@@ -8,9 +8,11 @@ import { deriveFileKey, fileEncrypt } from '../utils/crypto';
 import { GatewayAPI } from '../utils/gateway_api';
 import { ArFSPrivateFileBuilder } from './arfs_builders/arfs_file_builders';
 import {
+	DataKeyMismatchError,
 	DriveKeyNotHeldError,
 	DriveKeyOutdatedError,
 	RingDriveKey,
+	checkDataKey,
 	clearDriveKeyRingCache,
 	driveKeyForWriting,
 	ringFromRecords
@@ -149,6 +151,62 @@ describe('drive key rings', () => {
 			);
 		});
 		afterEach(() => restore());
+
+		// AES256-CTR data has no tag of its own: a wrong key opens it to garbage. The data's Drive-Key-Id
+		// must name the key its file key came from.
+		describe('large data', () => {
+			const fileId = 'abcdef01-0000-4000-8000-000000000000';
+			const fileKeyOf = (k: DriveKeyVersion) => deriveFileKey(fileId, asDriveKey(k));
+			const check = async (given: DriveKeyVersion, under: DriveKeyVersion, tag?: string, cipher = 'AES256-CTR') =>
+				checkDataKey({
+					gatewayApi,
+					driveId,
+					owner,
+					driveKey: asDriveKey(given),
+					fileId,
+					fileKey: await fileKeyOf(under),
+					dataTxId: 'data-tx',
+					cipher,
+					dataKeyIdTag: tag
+				});
+			const rejection = (p: Promise<unknown>) =>
+				p.then(
+					() => expect.fail('expected a rejection'),
+					(e) => e
+				);
+
+			it('a drive never changed opens with its one key', async () => {
+				gqlRequest.resolves({ pageInfo: { hasNextPage: false }, edges: [] });
+				await check(k0, k0);
+			});
+
+			it('untagged data is under the original key, even when the key given made the file key', async () => {
+				expect(await rejection(check(k2, k2))).to.be.instanceOf(DataKeyMismatchError);
+			});
+
+			it('data tagged with the key its file key came from opens, from any key on the ring', async () => {
+				await check(k2, k1, k1Id);
+				await check(k2, k0);
+				await check(k1, k0);
+			});
+
+			it('data tagged with another key is refused', async () => {
+				expect(await rejection(check(k2, k0, k1Id))).to.be.instanceOf(DataKeyMismatchError);
+			});
+
+			it('untagged data, which is under the original key, is refused with a newer file key', async () => {
+				expect(await rejection(check(k2, k1))).to.be.instanceOf(DataKeyMismatchError);
+			});
+
+			it('data tagged with a key the ring lacks is refused', async () => {
+				expect(await rejection(check(k1, k2, k2Id))).to.be.instanceOf(DriveKeyNotHeldError);
+			});
+
+			it('GCM data checks itself', async () => {
+				await check(k2, k0, k1Id, 'AES256-GCM');
+				expect(gqlRequest.callCount).to.equal(0);
+			});
+		});
 
 		it('the newest key reads what was written before the change and after it', async () => {
 			const before = await read(await fileNode('before', k0), k1);

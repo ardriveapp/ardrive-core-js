@@ -211,6 +211,7 @@ import { DriveSignatureInfo, DriveSignatureType } from '../types/types';
 import { errorMessage } from '../utils/error_message';
 import { parseDriveSignatureType } from '../utils/common_browser';
 import { openDriveWithPassword } from './drive_key_candidates';
+import { DRIVE_KEY_ID_TAG } from './drive_key_versions';
 import {
 	DrivePasswordChangedError,
 	fetchDriveKeyRecords,
@@ -2490,7 +2491,8 @@ export class ArFSDAO extends ArFSDAOAnonymous implements IArFSDAO {
 				// (large) file data even though the file's METADATA is AES256-GCM, so this must
 				// come from the data tx, not the metadata entity. Absent => GCM default.
 				const cipher = tags.find((tag) => tag.name === 'Cipher')?.value;
-				result.push({ txId, cipherIV, cipher });
+				const driveKeyId = tags.find((tag) => tag.name === DRIVE_KEY_ID_TAG)?.value;
+				result.push({ txId, cipherIV, cipher, driveKeyId });
 			});
 		}
 		return result;
@@ -2969,12 +2971,15 @@ export class ArFSDAO extends ArFSDAOAnonymous implements IArFSDAO {
 				);
 				const absoluteLocalFilePath = joinPath(destFolderPath, relativeFilePath);
 
-				const dataStream = await this.getPrivateDataStream(file);
-				const fileKey = await deriveFileKey(`${file.fileId}`, driveKey);
 				const fileCipherIVResult = cipherIVMap[`${file.dataTxId}`];
 				if (!fileCipherIVResult) {
 					throw new Error(`Could not find the CipherIV for the private file with ID ${file.fileId}`);
 				}
+				// The key the file's metadata gives its data: after a password change, the data may be under
+				// an earlier drive key than the one given.
+				const fileKey = file.fileKey ?? (await deriveFileKey(`${file.fileId}`, driveKey));
+				await this.checkPrivateDataKey({ ...file, fileKey }, driveKey, fileCipherIVResult, owner);
+				const dataStream = await this.getPrivateDataStream(file);
 				// AES256-CTR (ardrive-web streamed large files) has no auth tag; only fetch one
 				// for the authenticated GCM path (absent Cipher => GCM default). The data stream
 				// still covers the full CTR ciphertext — see the +16/-16 range cancellation note in

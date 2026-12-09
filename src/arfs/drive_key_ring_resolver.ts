@@ -1,10 +1,10 @@
 import { buildQuery } from '../utils/query';
 import { parse as uuidParse } from 'uuid';
 import { JWKWallet } from '../jwk_wallet';
-import { generateWalletSignatureV2 } from '../utils/crypto';
+import { CIPHER_AES_256_CTR, deriveFileKey, generateWalletSignatureV2 } from '../utils/crypto';
 import { DRIVE_KEY_ARGON2ID_V1, stretchDrivePassword } from '../utils/drive_key_argon2id';
 import { GatewayAPI } from '../utils/gateway_api';
-import { DriveKey, TxID } from '../types';
+import { DriveKey, FileKey, TxID } from '../types';
 import { VersionedDriveKey, getDriveKeyDerivation, getDriveSignatureType } from '../types/entity_key';
 import { DriveSignatureType } from '../types';
 import {
@@ -310,4 +310,53 @@ export async function openDriveKeyRecordsWithPassword(params: {
 	const ring = DriveKeyRing.fromRecords(opened);
 	const whole = records.every((r) => ring.byId(r.keyId) !== undefined);
 	return new RingDriveKey(ring, whole, DriveSignatureType.v2, DRIVE_KEY_ARGON2ID_V1);
+}
+
+/** AES256-CTR data whose `Drive-Key-Id` names a key other than the one about to open it. */
+export class DataKeyMismatchError extends Error {
+	constructor(
+		readonly dataTxId: string,
+		readonly keyId?: string
+	) {
+		super(
+			`The data of transaction ${dataTxId} was written with ${
+				keyId ? `drive key ${keyId}` : 'the original drive key'
+			}, not the key about to open it. It was not decrypted: that would give garbage.`
+		);
+		this.name = 'DataKeyMismatchError';
+	}
+}
+
+/**
+ * AES256-CTR data has no authentication tag: a wrong key opens it to garbage, not an error. So before
+ * decrypting it, the data transaction's `Drive-Key-Id` must name the key `fileKey` was made from
+ * (ArweaveFS.md, "Drive key versions"); no tag names the original key. GCM data checks itself.
+ *
+ * Reads the drive's records once per process (none, for a drive whose password never changed).
+ *
+ * @throws {DriveKeyNotHeldError} when the tag names a key the ring lacks
+ * @throws {DataKeyMismatchError} when the key it names doesn't make `fileKey`
+ */
+export async function checkDataKey(params: {
+	gatewayApi: GatewayAPI;
+	driveId: string;
+	owner: string;
+	driveKey: DriveKey;
+	fileId: string;
+	fileKey: FileKey;
+	dataTxId: string;
+	cipher?: string;
+	dataKeyIdTag?: string;
+}): Promise<void> {
+	const { fileId, fileKey, dataKeyIdTag } = params;
+	if (params.cipher !== CIPHER_AES_256_CTR) return;
+	const makes = async (key: DriveKey) => (await deriveFileKey(fileId, key)).keyData.equals(fileKey.keyData);
+	// No shortcut for untagged data: it is under the original key, which the key given need not be.
+	// The drive's records are read once per process.
+	const { ring } = await resolveDriveKeyRing(params);
+	const version = ring.byId(dataKeyIdTag);
+	if (!version) throw new DriveKeyNotHeldError(params.driveId, dataKeyIdTag);
+	if (!(await makes(new VersionedDriveKey(Buffer.from(version.bytes), DriveSignatureType.v2)))) {
+		throw new DataKeyMismatchError(params.dataTxId, dataKeyIdTag);
+	}
 }

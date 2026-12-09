@@ -10,4 +10,6 @@ export interface CipherIVQueryResult {
 	 * treat an absent value as the AES256-GCM default.
 	 */
 	cipher?: string;
+	/** The data transaction's `Drive-Key-Id` tag: which drive key its file key came from. Absent: the original. */
+	driveKeyId?: string;
 }

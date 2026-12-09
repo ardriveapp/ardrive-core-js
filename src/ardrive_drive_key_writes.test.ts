@@ -4,7 +4,14 @@ import { ArDrive } from './ardrive';
 import { ArFSDAO } from './arfs/arfsdao';
 import { ArFSPrivateFile } from './arfs/arfs_entities';
 import { ArFSTagSettings } from './arfs/arfs_tag_settings';
-import { DriveKeyOutdatedError, RingDriveKey, clearDriveKeyRingCache } from './arfs/drive_key_ring_resolver';
+import {
+	DataKeyMismatchError,
+	DriveKeyOutdatedError,
+	RingDriveKey,
+	clearDriveKeyRingCache
+} from './arfs/drive_key_ring_resolver';
+import { ArFSPrivateFileToDownload } from './arfs/arfs_file_wrapper';
+import { Readable } from 'stream';
 import { DriveKeyVersion, ORIGINAL_DRIVE_KEY_ID, driveKeyIdOf, sealDriveKeyRecord } from './arfs/drive_key_versions';
 import { ArFSPrivateFileMetadataTransactionData } from './arfs/tx/arfs_tx_data_types';
 import { ArDriveCommunityOracle } from './community/ardrive_community_oracle';
@@ -192,5 +199,44 @@ describe('ArDrive private writes to a drive whose password was changed', () => {
 		const { folderData } = created.firstCall.args[0];
 		expect(folderData.driveKey).to.be.instanceOf(RingDriveKey);
 		expect(driveKeyIdOf(folderData.driveKey)).to.equal(k1Id);
+	});
+
+	// Large (AES256-CTR) data has no tag of its own: opened with a wrong key it gives garbage.
+	describe('downloadPrivateFile', () => {
+		const fileUnder = async (k: VersionedDriveKey) =>
+			({
+				fileId,
+				driveId,
+				name: 'big.bin',
+				dataTxId: stubTransactionID,
+				fileKey: await deriveFileKey(`${fileId}`, k)
+			}) as unknown as ArFSPrivateFile;
+		const ctrData = (driveKeyId?: string) =>
+			stub(dao, 'getCipherIVOfPrivateTransactionIDs').resolves([
+				{ txId: stubTransactionID, cipherIV: 'AAAAAAAAAAAAAAAA', cipher: 'AES256-CTR', driveKeyId }
+			]);
+
+		it("opens data with the key its file's metadata gives it, not one made from the key given", async () => {
+			stub(dao, 'getPrivateFile').resolves(await fileUnder(older));
+			ctrData();
+			stub(dao, 'getPrivateDataStream').resolves(Readable.from([]));
+			const write = stub(ArFSPrivateFileToDownload.prototype, 'write').resolves();
+
+			await arDrive.downloadPrivateFile({ fileId, driveKey: newest, destFolderPath: '.' });
+			expect(write.calledOnce).to.be.true;
+		});
+
+		it('refuses data tagged with another key before reading a byte of it', async () => {
+			stub(dao, 'getPrivateFile').resolves(await fileUnder(older));
+			ctrData(k1Id);
+			const dataStream = stub(dao, 'getPrivateDataStream').resolves(Readable.from([]));
+
+			const error = await arDrive.downloadPrivateFile({ fileId, driveKey: newest, destFolderPath: '.' }).then(
+				() => undefined,
+				(e) => e
+			);
+			expect(error).to.be.instanceOf(DataKeyMismatchError);
+			expect(dataStream.called).to.be.false;
+		});
 	});
 });

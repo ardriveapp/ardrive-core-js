@@ -11,7 +11,7 @@ import {
 	TxID
 } from '../types';
 import { ASCENDING_ORDER, buildQuery } from '../utils/query';
-import { DriveID, FolderID, FileID, AnyEntityID, ArweaveAddress, EID, ADDR, DriveKey } from '../types';
+import { DriveID, FolderID, FileID, AnyEntityID, ArweaveAddress, EID, ADDR, DriveKey, FileKey } from '../types';
 import {
 	buildDriveHistoryComposite,
 	buildSnapshotQuery,
@@ -36,7 +36,9 @@ import {
 	ArFSPublicFolder
 } from './arfs_entities';
 import { PrivateKeyData } from './private_key_data';
-import { RingDriveKey, driveKeyForWriting } from './drive_key_ring_resolver';
+import { RingDriveKey, checkDataKey, driveKeyForWriting } from './drive_key_ring_resolver';
+import { CipherIVQueryResult } from '../types/cipher_iv_query_result';
+import { CIPHER_AES_256_CTR } from '../utils/crypto';
 import {
 	DEFAULT_APP_NAME,
 	DEFAULT_APP_VERSION,
@@ -165,6 +167,33 @@ export class ArFSDAOAnonymous extends ArFSDAOType {
 			driveId: `${driveId}`,
 			owner: `${owner ?? (await this.getOwnerForDriveId(driveId))}`,
 			driveKey
+		});
+	}
+
+	/**
+	 * Before a private file's data is decrypted: AES256-CTR data must be tagged with the key its file key
+	 * came from, or a wrong key would give garbage (ArweaveFS.md, "Drive key versions"). Costs one read of
+	 * the drive's records per process.
+	 *
+	 * @throws {DataKeyMismatchError} or {DriveKeyNotHeldError} when the data names another key
+	 */
+	public async checkPrivateDataKey(
+		file: { driveId: DriveID; fileId: FileID; dataTxId: TransactionID; fileKey: FileKey },
+		driveKey: DriveKey,
+		dataTx: CipherIVQueryResult,
+		owner?: ArweaveAddress
+	): Promise<void> {
+		if (dataTx.cipher !== CIPHER_AES_256_CTR) return;
+		await checkDataKey({
+			gatewayApi: this.gatewayApi,
+			driveId: `${file.driveId}`,
+			owner: `${owner ?? (await this.getOwnerForDriveId(file.driveId))}`,
+			driveKey,
+			fileId: `${file.fileId}`,
+			fileKey: file.fileKey,
+			dataTxId: `${file.dataTxId}`,
+			cipher: dataTx.cipher,
+			dataKeyIdTag: dataTx.driveKeyId
 		});
 	}
 

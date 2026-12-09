@@ -1677,11 +1677,12 @@ export class ArDrive extends ArDriveAnonymous {
 		defaultFileName
 	}: DownloadPrivateFileParameters): Promise<void> {
 		assertFolderExists(destFolderPath);
-		const privateFile = await this.getPrivateFile({ fileId, driveKey });
+		const privateFile = await this.getPrivateFile({ fileId, driveKey, withKeys: true });
 		const outputFileName = defaultFileName ?? privateFile.name;
 		const fullPath = joinPath(destFolderPath, outputFileName);
-		const data = await this.arFsDao.getPrivateDataStream(privateFile);
-		const fileKey = await deriveFileKey(`${fileId}`, driveKey);
+		// The key the file's metadata gives its data: after a password change, the data may be under an
+		// earlier drive key than the one given.
+		const fileKey = privateFile.fileKey ?? (await deriveFileKey(`${fileId}`, driveKey));
 		// Read the DATA transaction's own Cipher/Cipher-IV. ardrive-web encrypts streamed (large)
 		// file data with AES256-CTR (no auth tag) even when the file's metadata is AES256-GCM, so
 		// branch on the data tx's cipher: CTR has no auth tag to fetch (absent Cipher => GCM). The
@@ -1690,6 +1691,8 @@ export class ArDrive extends ArDriveAnonymous {
 		const [dataTxCipherResult] = await this.arFsDao.getCipherIVOfPrivateTransactionIDs([privateFile.dataTxId]);
 		const fileCipherIV = dataTxCipherResult.cipherIV;
 		const dataCipher = dataTxCipherResult.cipher ?? CIPHER_AES_256_GCM;
+		await this.arFsDao.checkPrivateDataKey({ ...privateFile, fileKey }, driveKey, dataTxCipherResult);
+		const data = await this.arFsDao.getPrivateDataStream(privateFile);
 		const authTag =
 			dataCipher === CIPHER_AES_256_CTR ? null : await this.arFsDao.getAuthTagForPrivateFile(privateFile);
 		const decipher = new StreamDecrypt(fileCipherIV, fileKey, authTag, dataCipher);
