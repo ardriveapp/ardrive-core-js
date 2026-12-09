@@ -12,6 +12,7 @@ import {
 } from './arfs/drive_key_ring_resolver';
 import { ArFSPrivateFileToDownload } from './arfs/arfs_file_wrapper';
 import { Readable } from 'stream';
+import { tmpdir } from 'os';
 import { DriveKeyVersion, ORIGINAL_DRIVE_KEY_ID, driveKeyIdOf, sealDriveKeyRecord } from './arfs/drive_key_versions';
 import { ArFSPrivateFileMetadataTransactionData } from './arfs/tx/arfs_tx_data_types';
 import { ArDriveCommunityOracle } from './community/ardrive_community_oracle';
@@ -222,7 +223,7 @@ describe('ArDrive private writes to a drive whose password was changed', () => {
 			stub(dao, 'getPrivateDataStream').resolves(Readable.from([]));
 			const write = stub(ArFSPrivateFileToDownload.prototype, 'write').resolves();
 
-			await arDrive.downloadPrivateFile({ fileId, driveKey: newest, destFolderPath: '.' });
+			await arDrive.downloadPrivateFile({ fileId, driveKey: newest, destFolderPath: tmpdir() });
 			expect(write.calledOnce).to.be.true;
 		});
 
@@ -231,10 +232,12 @@ describe('ArDrive private writes to a drive whose password was changed', () => {
 			ctrData(k1Id);
 			const dataStream = stub(dao, 'getPrivateDataStream').resolves(Readable.from([]));
 
-			const error = await arDrive.downloadPrivateFile({ fileId, driveKey: newest, destFolderPath: '.' }).then(
-				() => undefined,
-				(e) => e
-			);
+			const error = await arDrive
+				.downloadPrivateFile({ fileId, driveKey: newest, destFolderPath: tmpdir() })
+				.then(
+					() => undefined,
+					(e) => e
+				);
 			expect(error).to.be.instanceOf(DataKeyMismatchError);
 			expect(dataStream.called).to.be.false;
 		});
