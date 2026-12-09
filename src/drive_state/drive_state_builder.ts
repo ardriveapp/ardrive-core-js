@@ -265,6 +265,10 @@ export async function buildDriveState({
 					{ name: DriveStateTagName.cipher, value: sealed.cipher },
 					{ name: DriveStateTagName.cipherIV, value: sealed.cipherIV! }
 				]
+			: []),
+		// Sealed under the drive's newest key: named when it is not the original
+		...(protection.kind === 'private' && protection.ring?.current.tagValue
+			? [{ name: DriveStateTagName.driveKeyId, value: protection.ring.current.tagValue }]
 			: [])
 	];
 

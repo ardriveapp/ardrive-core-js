@@ -215,6 +215,7 @@ import { DRIVE_KEY_ID_TAG } from './drive_key_versions';
 import {
 	DrivePasswordChangedError,
 	driveStateProtectionFor,
+	openWithDriveKey,
 	fetchDriveKeyRecords,
 	openDriveKeyRecordsWithPassword
 } from './drive_key_ring_resolver';
@@ -3149,14 +3150,17 @@ export class ArFSDAO extends ArFSDAOAnonymous implements IArFSDAO {
 		producer: string;
 		log?: (line: string) => void;
 	}): Promise<BuiltDriveState> {
+		// Publishing is a write: sealed under the drive's newest key, which an earlier one cannot do
+		const writeKey = await this.driveKeyForWriting(driveId, driveKey, owner);
+		const protection = driveStateProtectionFor(writeKey);
 		return buildDriveState({
 			driveId: `${driveId}`,
 			owner: `${owner}`,
-			protection: { kind: 'private', driveKey: driveKey.keyData },
+			protection,
 			producer,
 			driveStateId: uuidv4(),
 			log,
-			published: await this.publishedDriveState(driveId, owner, { kind: 'private', driveKey: driveKey.keyData }),
+			published: await this.publishedDriveState(driveId, owner, protection),
 			chain: this.driveStateChain(driveId, owner, true, async (node, data) => {
 				const tag = (name: string) => node.tags.find((t) => t.name === name)?.value;
 				const cipherIV = tag('Cipher-IV');
@@ -3164,11 +3168,25 @@ export class ArFSDAO extends ArFSDAOAnonymous implements IArFSDAO {
 				if (!cipherIV) {
 					throw new Error(`${node.id} has no Cipher-IV`);
 				}
-				const plaintext =
-					tag('Entity-Type') === 'file'
-						? await fileDecrypt(cipherIV, await deriveFileKey(tag('File-Id') ?? '', driveKey), data, cipher)
-						: await driveDecrypt(cipherIV, driveKey, data, cipher);
-				return JSON.parse(plaintext.toString('utf8'));
+				const isFile = tag('Entity-Type') === 'file';
+				const hint = tag(DRIVE_KEY_ID_TAG)?.toLowerCase();
+				// Each entity opens with the key it names; a drive whose password never changed only has one
+				const { result, version } = await openWithDriveKey({
+					gatewayApi: this.gatewayApi,
+					driveId: `${driveId}`,
+					owner: `${owner}`,
+					driveKey: writeKey,
+					hint,
+					attempt: async (key) =>
+						isFile
+							? fileDecrypt(cipherIV, await deriveFileKey(tag('File-Id') ?? '', key), data, cipher)
+							: driveDecrypt(cipherIV, key, data, cipher)
+				});
+				// The row records the tag, so a row opened by a key its tag doesn't name would be read with the wrong one
+				if (version?.tagValue !== (hint === 'original' ? undefined : hint)) {
+					throw new Error(`${node.id} is under drive key ${version?.id}, not the one its tag names`);
+				}
+				return JSON.parse(result.toString('utf8'));
 			})
 		});
 	}
