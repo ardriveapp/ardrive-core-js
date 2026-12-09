@@ -4,7 +4,7 @@ import { JWKWallet } from '../jwk_wallet';
 import { readJWKFile } from '../utils/common';
 import { fakeArweave } from '../../tests/stubs';
 import { ADDR, DriveSignatureType, EID, GQLNodeInterface, GQLTransactionsResultInterface } from '../types';
-import { VersionedDriveKey } from '../types/entity_key';
+import { EntityKey, VersionedDriveKey } from '../types/entity_key';
 import { gatewayUrlForArweave } from '../utils/common';
 import { deriveFileKey, fileDecrypt, fileEncrypt } from '../utils/crypto';
 import { GatewayAPI } from '../utils/gateway_api';
@@ -290,6 +290,121 @@ describe('private writes to a drive whose password was changed', () => {
 		}
 		expect(error).to.be.instanceOf(DriveKeyOutdatedError);
 		expect(posted).to.have.length(2);
+	});
+
+	describe('the file cache after an edit', () => {
+		const cacheOf = () =>
+			(
+				dao as unknown as {
+					caches: {
+						privateFileCache: {
+							put: (key: unknown, value: unknown) => unknown;
+							get: (key: unknown) => unknown;
+						};
+					};
+				}
+			).caches.privateFileCache;
+
+		it('a rename drops the entry reads put under the metadata key, not only the data key', async () => {
+			const file = await readFile(k0, k1);
+			const metadataKey = {
+				fileId: file.fileId,
+				owner: ADDR(owner),
+				fileKey: await deriveFileKey(fileId, asDriveKey(k1))
+			};
+			expect(metadataKey.fileKey.keyData.equals(file.fileKey.keyData)).to.be.false;
+			cacheOf().put(metadataKey, Promise.resolve(file));
+
+			await dao.renamePrivateFile({ file, newName: 'new.txt', driveKey: asDriveKey(k1) });
+
+			expect(cacheOf().get(metadataKey)).to.equal(undefined);
+		});
+
+		it('hiding and moving do too', async () => {
+			const file = await readFile(k0, k1);
+			const key = {
+				fileId: file.fileId,
+				owner: ADDR(owner),
+				fileKey: await deriveFileKey(fileId, asDriveKey(k1))
+			};
+
+			cacheOf().put(key, Promise.resolve(file));
+			await dao.hidePrivateFile({ file, isHidden: true, driveKey: asDriveKey(k1) });
+			expect(cacheOf().get(key)).to.equal(undefined);
+
+			cacheOf().put(key, Promise.resolve(file));
+			const ring = await dao.driveKeyForWriting(EID(driveId), asDriveKey(k1));
+			await dao.movePrivateFile({
+				originalMetaData: file,
+				transactionData: await ArFSPrivateFileMetadataTransactionData.from(
+					file.name,
+					file.size,
+					file.lastModifiedDate,
+					file.dataTxId,
+					file.dataContentType,
+					file.fileId,
+					ring,
+					undefined,
+					undefined,
+					file.fileKey
+				),
+				newParentFolderId: EID(folderId)
+			});
+			expect(cacheOf().get(key)).to.equal(undefined);
+		});
+
+		it('an entry put under the file key the metadata names goes too, on a rename and a move', async () => {
+			// A file key that no key of the drive makes, so only the file itself knows it
+			const odd = new EntityKey(Buffer.alloc(32, 9));
+			const file = Object.assign(
+				Object.create(Object.getPrototypeOf(await readFile(k0, k1))),
+				await readFile(k0, k1),
+				{
+					fileKey: odd
+				}
+			) as ArFSPrivateFile;
+			const key = { fileId: file.fileId, owner: ADDR(owner), fileKey: odd };
+
+			cacheOf().put(key, Promise.resolve(file));
+			await dao.renamePrivateFile({ file, newName: 'new.txt', driveKey: asDriveKey(k1) });
+			expect(cacheOf().get(key)).to.equal(undefined);
+
+			cacheOf().put(key, Promise.resolve(file));
+			const ring = await dao.driveKeyForWriting(EID(driveId), asDriveKey(k1));
+			await dao.movePrivateFile({
+				originalMetaData: file,
+				transactionData: await ArFSPrivateFileMetadataTransactionData.from(
+					file.name,
+					file.size,
+					file.lastModifiedDate,
+					file.dataTxId,
+					file.dataContentType,
+					file.fileId,
+					ring,
+					undefined,
+					undefined,
+					odd
+				),
+				newParentFolderId: EID(folderId)
+			});
+			expect(cacheOf().get(key)).to.equal(undefined);
+		});
+
+		it('an entry a read put under an earlier key of the ring goes too', async () => {
+			const odd = new EntityKey(Buffer.alloc(32, 9));
+			const read = await readFile(k0, k1);
+			const file = Object.assign(Object.create(Object.getPrototypeOf(read)), read, {
+				fileKey: odd
+			}) as ArFSPrivateFile;
+			const key = {
+				fileId: file.fileId,
+				owner: ADDR(owner),
+				fileKey: await deriveFileKey(fileId, asDriveKey(k0))
+			};
+			cacheOf().put(key, Promise.resolve(file));
+			await dao.hidePrivateFile({ file, isHidden: true, driveKey: asDriveKey(k1) });
+			expect(cacheOf().get(key)).to.equal(undefined);
+		});
 	});
 
 	it('driveKeyForReading gives an earlier key its ring and never refuses', async () => {

@@ -205,7 +205,7 @@ import {
 import { assertDataRootsMatch, rePrepareV2Tx } from '../utils/arfsdao_utils';
 import { TurboUploadDataItemResponse } from '@ardrive/turbo-sdk';
 import { ArFSDataToUpload, ArFSFolderToUpload } from './arfs_file_wrapper';
-import { DriveKey, withDriveKeyDerivation } from '../types/entity_key';
+import { DriveKey, EntityKey, withDriveKeyDerivation } from '../types/entity_key';
 import { DrivePrivacy } from '../types/type_guards';
 import { DriveSignatureInfo, DriveSignatureType } from '../types/types';
 import { errorMessage } from '../utils/error_message';
@@ -214,6 +214,7 @@ import { openDriveWithPassword } from './drive_key_candidates';
 import { DRIVE_KEY_ID_TAG } from './drive_key_versions';
 import {
 	DrivePasswordChangedError,
+	RingDriveKey,
 	driveStateProtectionFor,
 	openWithDriveKey,
 	fetchDriveKeyRecords,
@@ -814,11 +815,10 @@ export class ArFSDAO extends ArFSDAOAnonymous implements IArFSDAO {
 			metaDataBaseReward
 		);
 		const owner = await this.getDriveOwnerForFolderId(originalMetaData.entityId);
-		this.caches.privateFileCache.remove({
-			fileId: originalMetaData.entityId,
-			owner,
-			fileKey: transactionData.fileKey
-		});
+		await this.forgetPrivateFile(originalMetaData.entityId, owner, originalMetaData.driveKey, [
+			transactionData.fileKey,
+			originalMetaData.fileKey
+		]);
 
 		return {
 			dataTxId: originalMetaData.dataTxId,
@@ -1809,6 +1809,32 @@ export class ArFSDAO extends ArFSDAOAnonymous implements IArFSDAO {
 		);
 	}
 
+	/**
+	 * Drops a file from the cache under every key it may have been put with. Reads put it under the file key
+	 * made from the drive key they were given (a metadata key), which is not the file's own key once its
+	 * metadata is under a newer drive key than its data, so `fileKey` alone would leave a stale entry.
+	 */
+	private async forgetPrivateFile(
+		fileId: FileID,
+		owner: ArweaveAddress,
+		driveKey: DriveKey,
+		fileKeys: (FileKey | undefined)[] = []
+	): Promise<void> {
+		const keys: (FileKey | undefined)[] = [...fileKeys];
+		const driveKeys: DriveKey[] = [driveKey];
+		if (driveKey instanceof RingDriveKey) {
+			driveKeys.push(...driveKey.ring.keys.map((v) => new EntityKey(Buffer.from(v.bytes))));
+		}
+		for (const key of driveKeys) {
+			keys.push(await deriveFileKey(`${fileId}`, key));
+		}
+		for (const fileKey of keys) {
+			if (fileKey) {
+				this.caches.privateFileCache.remove({ fileId, owner, fileKey });
+			}
+		}
+	}
+
 	async getPrivateFile(fileId: FileID, driveKey: DriveKey, owner: ArweaveAddress): Promise<ArFSPrivateFile> {
 		const fileKey = await deriveFileKey(`${fileId}`, driveKey);
 		const cacheKey = { fileId, owner, fileKey };
@@ -2621,7 +2647,7 @@ export class ArFSDAO extends ArFSDAOAnonymous implements IArFSDAO {
 
 		// Invalidate any cached entry
 		const owner = await this.getDriveOwnerForFileId(entityId);
-		this.caches.privateFileCache.remove({ fileId: entityId, fileKey: file.fileKey, owner });
+		await this.forgetPrivateFile(entityId, owner, driveKey, [file.fileKey]);
 
 		return {
 			entityId,
@@ -2775,7 +2801,7 @@ export class ArFSDAO extends ArFSDAOAnonymous implements IArFSDAO {
 
 		// Invalidate any cached entry
 		const owner = await this.getDriveOwnerForFileId(entityId);
-		this.caches.privateFileCache.remove({ fileId: entityId, fileKey: file.fileKey, owner });
+		await this.forgetPrivateFile(entityId, owner, driveKey, [file.fileKey]);
 
 		return {
 			entityId,
