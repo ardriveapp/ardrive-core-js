@@ -468,22 +468,31 @@ export async function checkDataKey(params: {
 	const makes = async (key: DriveKey) => (await deriveFileKey(fileId, key)).keyData.equals(fileKey.keyData);
 	// No shortcut for untagged data: it is under the original key, which the key given need not be.
 	// The drive's records are read once per process.
-	const check = async (fresh: boolean) => {
-		// Read again, the records name every key there is now: a ring resolved before, or one passed in,
-		// may predate them
-		const { ring } = fresh ? await resolveFromRecords(params, -1) : await resolveDriveKeyRing(params);
+	const check = async (ring: DriveKeyRing) => {
 		const version = ring.byId(dataKeyIdTag);
 		if (!version) throw new DriveKeyNotHeldError(params.driveId, dataKeyIdTag);
 		if (!(await makes(new VersionedDriveKey(Buffer.from(version.bytes), DriveSignatureType.v2)))) {
 			throw new DataKeyMismatchError(params.dataTxId, dataKeyIdTag);
 		}
 	};
+	const { ring: known } = await resolveDriveKeyRing(params);
 	try {
-		await check(false);
+		await check(known);
 	} catch (e) {
 		if (!(e instanceof DriveKeyNotHeldError || e instanceof DataKeyMismatchError)) throw e;
 		// Records read before the gateway indexed them all give a ring without the key: read them again
-		// before refusing.
-		await check(true);
+		// before refusing. The read stands only if it holds every key already known under the same id: a
+		// gateway that shows fewer records would call the newest key the original.
+		const { ring: fresh } = await resolveFromRecords(params, -1);
+		if (known.hasVersions && !holdsAll(fresh, known)) throw e;
+		await check(fresh);
 	}
+}
+
+/** Whether `ring` holds every key of `other`, each under the same id. */
+function holdsAll(ring: DriveKeyRing, other: DriveKeyRing): boolean {
+	return other.keys.every((k) => {
+		const mine = ring.byId(k.id);
+		return mine !== undefined && Buffer.from(mine.bytes).equals(Buffer.from(k.bytes));
+	});
 }
