@@ -11,6 +11,7 @@ import {
 	DataKeyMismatchError,
 	DriveKeyNotHeldError,
 	DriveKeyOutdatedError,
+	DriveKeyRecordsUnreadError,
 	RingDriveKey,
 	checkDataKey,
 	clearDriveKeyRingCache,
@@ -271,6 +272,50 @@ describe('drive key rings', () => {
 				error = e;
 			}
 			expect(error).to.be.instanceOf(DriveKeyOutdatedError);
+		});
+
+		// The drive entity is rewritten under the new key when the password changes. A gateway that
+		// indexed that but not the records must not lead to a write under an older key.
+		describe('records a gateway has not indexed yet', () => {
+			const driveEntity = (keyId?: string): GQLTransactionsResultInterface => ({
+				pageInfo: { hasNextPage: false },
+				edges: [
+					{
+						cursor: 'd',
+						node: {
+							id: 'drive-tx',
+							tags: [
+								{ name: 'Entity-Type', value: 'drive' },
+								...(keyId ? [{ name: 'Drive-Key-Id', value: keyId }] : [])
+							]
+						} as GQLNodeInterface
+					}
+				]
+			});
+			const none: GQLTransactionsResultInterface = { pageInfo: { hasNextPage: false }, edges: [] };
+			const gatewayHas = (records: GQLTransactionsResultInterface, drive: GQLTransactionsResultInterface) =>
+				gqlRequest.callsFake(async (q: { query: string }) =>
+					q.query.includes('"drive-key"') ? records : drive
+				);
+
+			it('a write is refused, and goes through once the records are read', async () => {
+				gatewayHas(none, driveEntity(k2Id));
+				const error = await driveKeyForWriting({ gatewayApi, driveId, owner, driveKey: asDriveKey(k2) }).then(
+					() => undefined,
+					(e) => e
+				);
+				expect(error).to.be.instanceOf(DriveKeyRecordsUnreadError);
+
+				gatewayHas(recordNodes, driveEntity(k2Id));
+				const writing = await driveKeyForWriting({ gatewayApi, driveId, owner, driveKey: asDriveKey(k2) });
+				expect(writing.ring.current.id).to.equal(k2Id);
+			});
+
+			it('a drive never changed writes as before', async () => {
+				gatewayHas(none, driveEntity());
+				const writing = await driveKeyForWriting({ gatewayApi, driveId, owner, driveKey: asDriveKey(k0) });
+				expect(writing.ring.hasVersions).to.be.false;
+			});
 		});
 
 		it('a key given as a plain EntityKey still opens the ring', async () => {

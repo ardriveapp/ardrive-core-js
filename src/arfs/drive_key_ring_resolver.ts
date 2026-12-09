@@ -93,6 +93,7 @@ const resolved = new Map<string, Promise<ResolvedDriveKeyRing>>();
 /** Forgets every ring resolved so far: a password changed since is then seen. */
 export function clearDriveKeyRingCache(): void {
 	resolved.clear();
+	driveEntityKeyChecked.clear();
 }
 
 /** The drive's `drive-key` records, as written by `owner`. Pages through all of them. */
@@ -227,9 +228,54 @@ export async function driveKeyForWriting(params: {
 		throw new DriveKeyOutdatedError(params.driveId);
 	}
 	const { driveKey } = params;
+	if (!(driveKey instanceof RingDriveKey)) {
+		await assertRingHasDriveEntityKey(params, ring);
+	}
 	return driveKey instanceof RingDriveKey
 		? driveKey
 		: new RingDriveKey(ring, whole, getDriveSignatureType(driveKey), getDriveKeyDerivation(driveKey));
+}
+
+/** A drive's newest entity names a key its records, as read, don't hold: they aren't indexed yet. */
+export class DriveKeyRecordsUnreadError extends Error {
+	constructor(readonly driveId: string) {
+		super(
+			`The password of drive ${driveId} was changed, and its keys can't be read from the gateway yet. ` +
+				'Nothing was written. Try again in a few minutes.'
+		);
+		this.name = 'DriveKeyRecordsUnreadError';
+	}
+}
+
+/** Drives whose newest entity was found to name a key on the ring, by owner:drive:current key id. */
+const driveEntityKeyChecked = new Set<string>();
+
+/**
+ * A password change rewrites the drive entity under the new key, tagged `Drive-Key-Id`. A gateway that
+ * has indexed that but not the drive's `drive-key` records yields a ring without the key, and a write
+ * then would go out under an older key. Refused instead, and the ring is read again next time.
+ */
+async function assertRingHasDriveEntityKey(
+	params: { gatewayApi: GatewayAPI; driveId: string; owner: string; driveKey: DriveKey },
+	ring: DriveKeyRing
+): Promise<void> {
+	const checked = `${params.owner}:${params.driveId}:${ring.current.id}`;
+	if (driveEntityKeyChecked.has(checked)) return;
+	const result = await params.gatewayApi.gqlRequest(
+		buildQuery({
+			tags: [
+				{ name: 'Drive-Id', value: params.driveId },
+				{ name: 'Entity-Type', value: 'drive' }
+			],
+			owner: params.owner as never
+		})
+	);
+	const named = result.edges[0]?.node.tags.find((t) => t.name === DRIVE_KEY_ID_TAG)?.value;
+	if (named !== undefined && !ring.byId(named)) {
+		resolved.delete(`${params.owner}:${params.driveId}:${params.driveKey.keyData.toString('hex')}`);
+		throw new DriveKeyRecordsUnreadError(params.driveId);
+	}
+	driveEntityKeyChecked.add(checked);
 }
 
 /**
