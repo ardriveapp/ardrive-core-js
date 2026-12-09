@@ -11,7 +11,7 @@ import {
 	TxID
 } from '../types';
 import { ASCENDING_ORDER, buildQuery } from '../utils/query';
-import { DriveID, FolderID, FileID, AnyEntityID, ArweaveAddress, EID, ADDR } from '../types';
+import { DriveID, FolderID, FileID, AnyEntityID, ArweaveAddress, EID, ADDR, DriveKey } from '../types';
 import {
 	buildDriveHistoryComposite,
 	buildSnapshotQuery,
@@ -36,6 +36,7 @@ import {
 	ArFSPublicFolder
 } from './arfs_entities';
 import { PrivateKeyData } from './private_key_data';
+import { RingDriveKey, driveKeyForWriting } from './drive_key_ring_resolver';
 import {
 	DEFAULT_APP_NAME,
 	DEFAULT_APP_VERSION,
@@ -146,6 +147,25 @@ export class ArFSDAOAnonymous extends ArFSDAOType {
 		protected gatewayApi = new GatewayAPI({ gatewayUrl: gatewayUrlForArweave(arweave) })
 	) {
 		super();
+	}
+
+	/**
+	 * The key every write to a private drive must use: the drive's newest, carrying the rest of its ring
+	 * (ArweaveFS.md, "Drive key versions"). Idempotent: a key already converted passes straight through.
+	 *
+	 * @param owner The drive's owner, who published its `drive-key` records. Looked up when omitted.
+	 * @throws {DriveKeyOutdatedError} when the drive's password was changed and the key given is not its newest
+	 */
+	public async driveKeyForWriting(driveId: DriveID, driveKey: DriveKey, owner?: ArweaveAddress): Promise<DriveKey> {
+		if (driveKey instanceof RingDriveKey) {
+			return driveKey;
+		}
+		return driveKeyForWriting({
+			gatewayApi: this.gatewayApi,
+			driveId: `${driveId}`,
+			owner: `${owner ?? (await this.getOwnerForDriveId(driveId))}`,
+			driveKey
+		});
 	}
 
 	public async getOwnerForDriveId(driveId: DriveID): Promise<ArweaveAddress> {

@@ -821,7 +821,8 @@ export class ArFSDAO extends ArFSDAOAnonymous implements IArFSDAO {
 			dataTxId: originalMetaData.dataTxId,
 			metaDataTxId: id,
 			metaDataTxReward: metaDataBaseReward?.reward,
-			fileKey: transactionData.fileKey,
+			// The key that opens the data, which an edit keeps: not the one the new metadata is under
+			fileKey: originalMetaData.fileKey ?? transactionData.fileKey,
 			dataCaches,
 			fastFinalityIndexes
 		};
@@ -1101,7 +1102,8 @@ export class ArFSDAO extends ArFSDAOAnonymous implements IArFSDAO {
 	 *
 	 * @remarks when one of the uploads fail, this method will continue to upload the rest of the files and folders
 	 */
-	public async uploadAllEntitiesToTurbo(uploadStats: UploadStats[]): Promise<ArFSUploadEntitiesResult> {
+	public async uploadAllEntitiesToTurbo(stats: UploadStats[]): Promise<ArFSUploadEntitiesResult> {
+		const uploadStats = await this.withWritingKeys(stats);
 		const results: ArFSUploadEntitiesResult = { fileResults: [], folderResults: [], bundleResults: [] };
 
 		const totalContentCountsToUpload: { numFiles: number; numFolders: number } = uploadStats.reduce(
@@ -1327,10 +1329,35 @@ export class ArFSDAO extends ArFSDAOAnonymous implements IArFSDAO {
 		};
 	}
 
-	public async uploadAllEntities({
-		bundlePlans,
-		v2TxPlans
-	}: CalculatedUploadPlan): Promise<ArFSUploadEntitiesResult> {
+	/** The stats with a private entity's drive key replaced by the drive's newest (idempotent) */
+	private async withWritingKey<S extends UploadStats>(stats: S): Promise<S> {
+		if (!stats.driveKey) {
+			return stats;
+		}
+		const driveKey = await this.driveKeyForWriting(stats.destDriveId, stats.driveKey, stats.owner);
+		return driveKey === stats.driveKey ? stats : { ...stats, driveKey };
+	}
+
+	private async withWritingKeys<S extends UploadStats>(stats: S[]): Promise<S[]> {
+		return Promise.all(stats.map((s) => this.withWritingKey(s)));
+	}
+
+	public async uploadAllEntities(uploadPlan: CalculatedUploadPlan): Promise<ArFSUploadEntitiesResult> {
+		const bundlePlans = await Promise.all(
+			uploadPlan.bundlePlans.map(async (plan) => ({
+				...plan,
+				uploadStats: await this.withWritingKeys(plan.uploadStats)
+			}))
+		);
+		const keyed = async <P extends { uploadStats: UploadStats }>(plans: P[]): Promise<P[]> =>
+			Promise.all(
+				plans.map(async (plan) => ({ ...plan, uploadStats: await this.withWritingKey(plan.uploadStats) }))
+			);
+		const v2TxPlans: CalculatedUploadPlan['v2TxPlans'] = {
+			fileAndMetaDataPlans: await keyed(uploadPlan.v2TxPlans.fileAndMetaDataPlans),
+			fileDataOnlyPlans: await keyed(uploadPlan.v2TxPlans.fileDataOnlyPlans),
+			folderMetaDataPlans: await keyed(uploadPlan.v2TxPlans.folderMetaDataPlans)
+		};
 		const results: ArFSUploadEntitiesResult = { fileResults: [], folderResults: [], bundleResults: [] };
 		const { fileAndMetaDataPlans, fileDataOnlyPlans, folderMetaDataPlans: folderMetaDataPlan } = v2TxPlans;
 
@@ -2563,6 +2590,7 @@ export class ArFSDAO extends ArFSDAOAnonymous implements IArFSDAO {
 		driveKey
 	}: ArFSRenamePrivateFileParams): Promise<ArFSRenamePrivateFileResult> {
 		const entityId = file.fileId;
+		driveKey = await this.driveKeyForWriting(file.driveId, driveKey);
 		const objectMetaData = new ArFSPrivateFileMetaDataPrototype(
 			await ArFSPrivateFileMetadataTransactionData.from(
 				newName,
@@ -2572,7 +2600,9 @@ export class ArFSDAO extends ArFSDAOAnonymous implements IArFSDAO {
 				file.dataContentType,
 				entityId,
 				driveKey,
-				file.customMetaDataJson
+				file.customMetaDataJson,
+				undefined,
+				file.fileKey
 			),
 			file.driveId,
 			entityId,
@@ -2636,6 +2666,7 @@ export class ArFSDAO extends ArFSDAOAnonymous implements IArFSDAO {
 		metadataRewardSettings,
 		driveKey
 	}: ArFSRenamePrivateFolderParams): Promise<ArFSRenamePrivateFolderResult> {
+		driveKey = await this.driveKeyForWriting(folder.driveId, driveKey);
 		const objectMetaData = new ArFSPrivateFolderMetaDataPrototype(
 			folder.driveId,
 			folder.entityId,
@@ -2713,6 +2744,7 @@ export class ArFSDAO extends ArFSDAOAnonymous implements IArFSDAO {
 		driveKey
 	}: ArFSHidePrivateFileParams): Promise<ArFSRenamePrivateFileResult> {
 		const entityId = file.fileId;
+		driveKey = await this.driveKeyForWriting(file.driveId, driveKey);
 		const objectMetaData = new ArFSPrivateFileMetaDataPrototype(
 			await ArFSPrivateFileMetadataTransactionData.from(
 				file.name,
@@ -2723,7 +2755,8 @@ export class ArFSDAO extends ArFSDAOAnonymous implements IArFSDAO {
 				entityId,
 				driveKey,
 				file.customMetaDataJson,
-				isHidden
+				isHidden,
+				file.fileKey
 			),
 			file.driveId,
 			entityId,
@@ -2787,6 +2820,7 @@ export class ArFSDAO extends ArFSDAOAnonymous implements IArFSDAO {
 		metadataRewardSettings,
 		driveKey
 	}: ArFSHidePrivateFolderParams): Promise<ArFSRenamePrivateFolderResult> {
+		driveKey = await this.driveKeyForWriting(folder.driveId, driveKey);
 		const objectMetaData = new ArFSPrivateFolderMetaDataPrototype(
 			folder.driveId,
 			folder.entityId,
@@ -2849,6 +2883,7 @@ export class ArFSDAO extends ArFSDAOAnonymous implements IArFSDAO {
 		metadataRewardSettings,
 		driveKey
 	}: ArFSRenamePrivateDriveParams): Promise<ArFSRenamePrivateDriveResult> {
+		driveKey = await this.driveKeyForWriting(drive.driveId, driveKey);
 		const objectMetaData = new ArFSPrivateDriveMetaDataPrototype(
 			drive.driveId,
 			await ArFSPrivateDriveTransactionData.from(

@@ -5,7 +5,7 @@ import { generateWalletSignatureV2 } from '../utils/crypto';
 import { DRIVE_KEY_ARGON2ID_V1, stretchDrivePassword } from '../utils/drive_key_argon2id';
 import { GatewayAPI } from '../utils/gateway_api';
 import { DriveKey, TxID } from '../types';
-import { VersionedDriveKey, isVersionedDriveKey } from '../types/entity_key';
+import { VersionedDriveKey, getDriveKeyDerivation, getDriveSignatureType } from '../types/entity_key';
 import { DriveSignatureType } from '../types';
 import {
 	DRIVE_KEY_ENTITY_TYPE,
@@ -38,6 +38,11 @@ export class RingDriveKey extends VersionedDriveKey {
 		driveKeyDerivation?: string
 	) {
 		super(Buffer.from(ring.current.bytes), driveSignatureType, driveKeyDerivation);
+	}
+
+	/** Keeps the ring: a drive entity written with this key still names the key it is encrypted with. */
+	override withDriveKeyDerivation(derivation: string): RingDriveKey {
+		return new RingDriveKey(this.ring, this.whole, this.driveSignatureType, derivation);
 	}
 }
 
@@ -197,12 +202,7 @@ export async function driveKeyForWriting(params: {
 	const { driveKey } = params;
 	return driveKey instanceof RingDriveKey
 		? driveKey
-		: new RingDriveKey(
-				ring,
-				whole,
-				isVersionedDriveKey(driveKey) ? driveKey.driveSignatureType : DriveSignatureType.v2,
-				isVersionedDriveKey(driveKey) ? driveKey.driveKeyDerivation : undefined
-			);
+		: new RingDriveKey(ring, whole, getDriveSignatureType(driveKey), getDriveKeyDerivation(driveKey));
 }
 
 /**

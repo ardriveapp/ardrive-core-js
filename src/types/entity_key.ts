@@ -41,6 +41,11 @@ export class VersionedDriveKey extends EntityKey {
 		this.driveKeyDerivation = driveKeyDerivation;
 	}
 
+	/** The same key marked with another derivation. A subclass that carries more than the bytes overrides it. */
+	withDriveKeyDerivation(derivation: string): VersionedDriveKey {
+		return new VersionedDriveKey(this.keyData, this.driveSignatureType, derivation);
+	}
+
 	// Helper method to check if this is a v2 signed drive key
 	isV2(): boolean {
 		return this.driveSignatureType === DriveSignatureType.v2;
@@ -72,6 +77,9 @@ export function getDriveKeyDerivation(key: DriveKey | VersionedDriveKey): string
 export function withDriveKeyDerivation(key: DriveKey | VersionedDriveKey, derivation?: string): DriveKey {
 	if (!derivation || getDriveKeyDerivation(key) === derivation) {
 		return key;
+	}
+	if (isVersionedDriveKey(key)) {
+		return key.withDriveKeyDerivation(derivation);
 	}
 	return new VersionedDriveKey(key.keyData, getDriveSignatureType(key), derivation);
 }

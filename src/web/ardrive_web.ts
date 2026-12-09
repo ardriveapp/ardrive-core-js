@@ -16,6 +16,7 @@ import {
 	ArFSPrivateFolderWithPaths,
 	ArFSPrivateFileWithPaths
 } from '../arfs/arfs_entities';
+import { DRIVE_KEY_ID_TAG, driveKeyIdOf } from '../arfs/drive_key_versions';
 import { ArFSPublicFolderTransactionData, ArFSPrivateFolderTransactionData } from '../arfs/tx/arfs_tx_data_types';
 import { TxID } from '../types';
 import type { CustomMetaDataJsonFields } from '../types/custom_metadata_types';
@@ -255,6 +256,8 @@ export class ArDriveWeb extends ArDriveAnonymous {
 		driveKey,
 		customMetaDataJson
 	}: CreatePrivateFolderParams): Promise<CreatePrivateFolderResult> {
+		driveKey = await this.arFsDao.driveKeyForWriting(EID(driveId), driveKey, await this.getOwnerAddress());
+
 		// Build encrypted folder metadata
 		const folderData = await ArFSPrivateFolderTransactionData.from(
 			folderName,
@@ -289,6 +292,11 @@ export class ArDriveWeb extends ArDriveAnonymous {
 		const nowSec = Math.floor(Date.now() / 1000);
 		const fileId = uuidv4();
 
+		// A drive whose password was changed is written with its newest key, and the entities name it
+		driveKey = await this.arFsDao.driveKeyForWriting(EID(driveId), driveKey, await this.getOwnerAddress());
+		const keyId = driveKeyIdOf(driveKey);
+		const keyIdTags = keyId ? [{ name: DRIVE_KEY_ID_TAG, value: keyId }] : [];
+
 		// 1) Encrypt and upload file data
 		const fileBytes = await file.getBytes();
 
@@ -303,7 +311,8 @@ export class ArDriveWeb extends ArDriveAnonymous {
 			{ name: 'Content-Type', value: 'application/octet-stream' },
 			{ name: 'Cipher', value: cipher },
 			{ name: 'Cipher-IV', value: cipherIV },
-			{ name: 'Unix-Time', value: `${nowSec}` }
+			{ name: 'Unix-Time', value: `${nowSec}` },
+			...keyIdTags
 		];
 		const dataItem = createData(encryptedData, this.signer, { tags: dataTags });
 		await dataItem.sign(this.signer);
@@ -334,7 +343,8 @@ export class ArDriveWeb extends ArDriveAnonymous {
 			{ name: 'File-Id', value: `${fileId}` },
 			{ name: 'Unix-Time', value: `${nowSec}` },
 			{ name: 'Cipher', value: metaCipher },
-			{ name: 'Cipher-IV', value: metaCipherIV }
+			{ name: 'Cipher-IV', value: metaCipherIV },
+			...keyIdTags
 		];
 
 		const metaItem = createData(metaBytes, this.signer, { tags: metaTags });
@@ -454,6 +464,11 @@ export class ArDriveWeb extends ArDriveAnonymous {
 		driveKey: DriveKey;
 	}): Promise<{ metaDataTxId: string }> {
 		const owner = await this.getOwnerAddress();
+		driveKey = await this.arFsDao.driveKeyForWriting(
+			await this.arFsDao.getDriveIdForFileId(EID(fileId)),
+			driveKey,
+			owner
+		);
 		const originalMetaData = await this.getPrivateFile({ fileId: EID(fileId), driveKey, owner });
 
 		const result = await (this.arFsDao as ArFSDAOAuthenticatedWeb).movePrivateFile({
@@ -501,6 +516,11 @@ export class ArDriveWeb extends ArDriveAnonymous {
 		driveKey: DriveKey;
 	}): Promise<{ metaDataTxId: string }> {
 		const owner = await this.getOwnerAddress();
+		driveKey = await this.arFsDao.driveKeyForWriting(
+			await this.arFsDao.getDriveIdForFolderId(EID(folderId)),
+			driveKey,
+			owner
+		);
 		const originalMetaData = await this.getPrivateFolder({ folderId: EID(folderId), driveKey, owner });
 
 		const result = await (this.arFsDao as ArFSDAOAuthenticatedWeb).movePrivateFolder({
@@ -548,6 +568,11 @@ export class ArDriveWeb extends ArDriveAnonymous {
 		driveKey: DriveKey;
 	}): Promise<{ metaDataTxId: string }> {
 		const owner = await this.getOwnerAddress();
+		driveKey = await this.arFsDao.driveKeyForWriting(
+			await this.arFsDao.getDriveIdForFileId(EID(fileId)),
+			driveKey,
+			owner
+		);
 		const originalMetaData = await this.getPrivateFile({ fileId: EID(fileId), driveKey, owner });
 
 		const result = await (this.arFsDao as ArFSDAOAuthenticatedWeb).renamePrivateFile({
@@ -595,6 +620,11 @@ export class ArDriveWeb extends ArDriveAnonymous {
 		driveKey: DriveKey;
 	}): Promise<{ metaDataTxId: string }> {
 		const owner = await this.getOwnerAddress();
+		driveKey = await this.arFsDao.driveKeyForWriting(
+			await this.arFsDao.getDriveIdForFolderId(EID(folderId)),
+			driveKey,
+			owner
+		);
 		const originalMetaData = await this.getPrivateFolder({ folderId: EID(folderId), driveKey, owner });
 
 		const result = await (this.arFsDao as ArFSDAOAuthenticatedWeb).renamePrivateFolder({

@@ -325,7 +325,8 @@ export class ArDrive extends ArDriveAnonymous {
 		const destFolderDriveId = await this.arFsDao.getDriveIdForFolderId(newParentFolderId);
 
 		const owner = await this.getOwnerAddress();
-		const originalFileMetaData = await this.getPrivateFile({ fileId, driveKey });
+		driveKey = await this.arFsDao.driveKeyForWriting(await this.getDriveIdForFileId(fileId), driveKey, owner);
+		const originalFileMetaData = await this.getPrivateFile({ fileId, driveKey, withKeys: true });
 
 		if (!destFolderDriveId.equals(originalFileMetaData.driveId)) {
 			throw new Error(errorMessage.cannotMoveToDifferentDrive);
@@ -355,7 +356,9 @@ export class ArDrive extends ArDriveAnonymous {
 			originalFileMetaData.dataContentType,
 			fileId,
 			driveKey,
-			originalFileMetaData.customMetaDataJson
+			originalFileMetaData.customMetaDataJson,
+			undefined,
+			originalFileMetaData.fileKey
 		);
 
 		const fileMetaDataBaseReward = this.uploadPlanner.isTurboUpload()
@@ -494,6 +497,7 @@ export class ArDrive extends ArDriveAnonymous {
 		const destFolderDriveId = await this.arFsDao.getDriveIdForFolderId(newParentFolderId);
 
 		const owner = await this.getOwnerAddress();
+		driveKey = await this.arFsDao.driveKeyForWriting(await this.getDriveIdForFolderId(folderId), driveKey, owner);
 		const originalFolderMetaData = await this.getPrivateFolder({ folderId, driveKey });
 
 		if (!destFolderDriveId.equals(originalFolderMetaData.driveId)) {
@@ -656,10 +660,15 @@ export class ArDrive extends ArDriveAnonymous {
 			const destDriveId = await this.arFsDao.getDriveIdForFolderId(destFolderId);
 			const owner = await this.getOwnerAddress();
 
-			// Assert that the drive has the correct privacy settings
-			await this.arFsDao.assertDrivePrivacy(destDriveId, owner, entity.driveKey);
+			// A private write uses the drive's newest key (and fails for an older one)
+			const driveKey = entity.driveKey
+				? await this.arFsDao.driveKeyForWriting(destDriveId, entity.driveKey, owner)
+				: undefined;
 
-			preparedEntities.push({ ...entity, destDriveId, owner });
+			// Assert that the drive has the correct privacy settings
+			await this.arFsDao.assertDrivePrivacy(destDriveId, owner, driveKey);
+
+			preparedEntities.push({ ...entity, driveKey, destDriveId, owner });
 		}
 
 		const resolvedEntities = await this.resolveBulkNameConflicts({
@@ -1266,6 +1275,7 @@ export class ArDrive extends ArDriveAnonymous {
 
 		const driveId = await this.arFsDao.getDriveIdForFolderId(parentFolderId);
 		const owner = await this.getOwnerAddress();
+		driveKey = await this.arFsDao.driveKeyForWriting(driveId, driveKey, owner);
 
 		// Assert that the drive is private
 		await this.arFsDao.assertDrivePrivacy(driveId, owner, driveKey);
@@ -1778,8 +1788,9 @@ export class ArDrive extends ArDriveAnonymous {
 
 	async renamePrivateFile({ fileId, newName, driveKey }: RenamePrivateFileParams): Promise<ArFSResult> {
 		const owner = await this.getOwnerAddress();
-		const file = await this.getPrivateFile({ fileId, driveKey, owner });
 		const driveId = await this.getDriveIdForFileId(fileId);
+		driveKey = await this.arFsDao.driveKeyForWriting(driveId, driveKey, owner);
+		const file = await this.getPrivateFile({ fileId, driveKey, owner, withKeys: true });
 
 		if (file.name === newName) {
 			throw new Error(`To rename a file, the new name must be different`);
@@ -1794,7 +1805,9 @@ export class ArDrive extends ArDriveAnonymous {
 			file.dataContentType,
 			file.fileId,
 			driveKey,
-			file.customMetaDataJson
+			file.customMetaDataJson,
+			undefined,
+			file.fileKey
 		);
 
 		const metadataRewardSettings = this.uploadPlanner.isTurboUpload()
@@ -1891,8 +1904,9 @@ export class ArDrive extends ArDriveAnonymous {
 
 	async renamePrivateFolder({ folderId, newName, driveKey }: RenamePrivateFolderParams): Promise<ArFSResult> {
 		const owner = await this.getOwnerAddress();
-		const folder = await this.getPrivateFolder({ folderId, driveKey, owner });
 		const driveId = await this.getDriveIdForFolderId(folderId);
+		driveKey = await this.arFsDao.driveKeyForWriting(driveId, driveKey, owner);
+		const folder = await this.getPrivateFolder({ folderId, driveKey, owner });
 		if (`${folder.parentFolderId}` === ROOT_FOLDER_ID_PLACEHOLDER) {
 			throw new Error(
 				`The root folder with ID '${folderId}' cannot be renamed as it shares its name with its parent drive. Consider renaming the drive instead.`
@@ -2043,7 +2057,8 @@ export class ArDrive extends ArDriveAnonymous {
 
 	private async setPrivateFileHidden(fileId: FileID, driveKey: DriveKey, isHidden: boolean): Promise<ArFSResult> {
 		const owner = await this.getOwnerAddress();
-		const file = await this.getPrivateFile({ fileId, driveKey, owner });
+		driveKey = await this.arFsDao.driveKeyForWriting(await this.getDriveIdForFileId(fileId), driveKey, owner);
+		const file = await this.getPrivateFile({ fileId, driveKey, owner, withKeys: true });
 
 		const fileMetadataTxDataStub = await ArFSPrivateFileMetadataTransactionData.from(
 			file.name,
@@ -2054,7 +2069,8 @@ export class ArDrive extends ArDriveAnonymous {
 			file.fileId,
 			driveKey,
 			file.customMetaDataJson,
-			isHidden
+			isHidden,
+			file.fileKey
 		);
 
 		const metadataRewardSettings = this.uploadPlanner.isTurboUpload()
@@ -2148,6 +2164,7 @@ export class ArDrive extends ArDriveAnonymous {
 		isHidden: boolean
 	): Promise<ArFSResult> {
 		const owner = await this.getOwnerAddress();
+		driveKey = await this.arFsDao.driveKeyForWriting(await this.getDriveIdForFolderId(folderId), driveKey, owner);
 		const folder = await this.getPrivateFolder({ folderId, driveKey, owner });
 
 		const folderMetadataTxDataStub = await ArFSPrivateFolderTransactionData.from(
@@ -2249,6 +2266,7 @@ export class ArDrive extends ArDriveAnonymous {
 
 	async renamePrivateDrive({ driveId, newName, driveKey }: RenamePrivateDriveParams): Promise<ArFSResult> {
 		const owner = await this.getOwnerAddress();
+		driveKey = await this.arFsDao.driveKeyForWriting(driveId, driveKey, owner);
 		const drive = await this.getPrivateDrive({ driveId, owner, driveKey });
 		if (drive.name === newName) {
 			throw new Error(`New drive name '${newName}' must be different from the current drive name!`);
