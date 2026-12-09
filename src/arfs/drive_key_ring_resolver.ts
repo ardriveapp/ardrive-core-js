@@ -246,6 +246,10 @@ export async function driveKeyForWriting(params: {
 	driveKey: DriveKey;
 }): Promise<RingDriveKey> {
 	const { driveKey } = params;
+	// A ring that already lacks a key on the drive stays behind, whatever a lagging gateway says now
+	if (driveKey instanceof RingDriveKey && !driveKey.whole) {
+		throw new DriveKeyOutdatedError(params.driveId);
+	}
 	// Every write checks the records as of the last minute, a ring already resolved included: it is
 	// checked by its newest key, which a password changed elsewhere since leaves behind.
 	const { ring, whole, outdated } = await resolveFromRecords(params, WRITE_RECORDS_MAX_AGE_MS);
@@ -464,8 +468,10 @@ export async function checkDataKey(params: {
 	const makes = async (key: DriveKey) => (await deriveFileKey(fileId, key)).keyData.equals(fileKey.keyData);
 	// No shortcut for untagged data: it is under the original key, which the key given need not be.
 	// The drive's records are read once per process.
-	const check = async () => {
-		const { ring } = await resolveDriveKeyRing(params);
+	const check = async (fresh: boolean) => {
+		// Read again, the records name every key there is now: a ring resolved before, or one passed in,
+		// may predate them
+		const { ring } = fresh ? await resolveFromRecords(params, -1) : await resolveDriveKeyRing(params);
 		const version = ring.byId(dataKeyIdTag);
 		if (!version) throw new DriveKeyNotHeldError(params.driveId, dataKeyIdTag);
 		if (!(await makes(new VersionedDriveKey(Buffer.from(version.bytes), DriveSignatureType.v2)))) {
@@ -473,12 +479,11 @@ export async function checkDataKey(params: {
 		}
 	};
 	try {
-		await check();
+		await check(false);
 	} catch (e) {
 		if (!(e instanceof DriveKeyNotHeldError || e instanceof DataKeyMismatchError)) throw e;
 		// Records read before the gateway indexed them all give a ring without the key: read them again
 		// before refusing.
-		resolved.delete(resolvedId(params));
-		await check();
+		await check(true);
 	}
 }

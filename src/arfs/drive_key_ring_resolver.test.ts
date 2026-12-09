@@ -212,6 +212,23 @@ describe('drive key rings', () => {
 				await check(k2, k0);
 			});
 
+			it('a ring resolved before the records were indexed is read again before a refusal', async () => {
+				gqlRequest.resolves({ pageInfo: { hasNextPage: false }, edges: [] });
+				const early = new RingDriveKey(ringFromRecords(driveId, k2.bytes, []).ring, true);
+
+				gqlRequest.resolves(recordNodes);
+				await checkDataKey({
+					gatewayApi,
+					driveId,
+					owner,
+					driveKey: early,
+					fileId,
+					fileKey: await fileKeyOf(k0),
+					dataTxId: 'data-tx',
+					cipher: 'AES256-CTR'
+				});
+			});
+
 			it('GCM data checks itself', async () => {
 				await check(k2, k0, k1Id, 'AES256-GCM');
 				expect(gqlRequest.callCount).to.equal(0);
@@ -337,6 +354,17 @@ describe('drive key rings', () => {
 					);
 					expect(error).to.be.instanceOf(DriveKeyOutdatedError);
 				}
+			});
+
+			it('a ring known not whole stays refused when a lagging gateway shows less', async () => {
+				const onlyK1 = { ...recordNodes, edges: recordNodes.edges.slice(0, 1) };
+				gatewayHas(onlyK1, driveEntity(k1Id));
+				const partial = new RingDriveKey(ringFromRecords(driveId, k1.bytes, [r1, r2]).ring, false);
+				const error = await driveKeyForWriting({ gatewayApi, driveId, owner, driveKey: partial }).then(
+					() => undefined,
+					(e) => e
+				);
+				expect(error).to.be.instanceOf(DriveKeyOutdatedError);
 			});
 
 			it('a ring a password between two changes opened is not written with', async () => {

@@ -814,7 +814,7 @@ export class ArFSDAO extends ArFSDAOAnonymous implements IArFSDAO {
 			),
 			metaDataBaseReward
 		);
-		const owner = await this.getDriveOwnerForFolderId(originalMetaData.entityId);
+		const owner = await this.getDriveOwnerForFileId(originalMetaData.entityId);
 		await this.forgetPrivateFile(originalMetaData.entityId, owner, originalMetaData.driveKey, [
 			transactionData.fileKey,
 			originalMetaData.fileKey
