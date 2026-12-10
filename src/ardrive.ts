@@ -1653,6 +1653,17 @@ export class ArDrive extends ArDriveAnonymous {
 	}
 
 	/**
+	 * Leaves the named `drive-key` records out, for this instance only, as if their drives didn't have them.
+	 * A drive with a record no password opens (junk, or another password's change) is otherwise read-only.
+	 * Pass the ids from `DriveKeyOutdatedError.unopenedTxIds` or `DrivePasswordChangedError.unopenedTxIds`,
+	 * and only on the user's word: ignoring a real password change writes past it (ArweaveFS.md, "Two
+	 * changes at once").
+	 */
+	ignoreDriveKeyRecords(txIds: Iterable<TransactionID | string>): void {
+		this.arFsDao.ignoreDriveKeyRecords(txIds);
+	}
+
+	/**
 	 * The right key for a private drive and a password, whichever way the drive's key was made (the original
 	 * HKDF key, or ArFS 0.16 `argon2id-v1`). Fetches the drive's metadata to tell. Use this instead of deriving
 	 * a key up front with `deriveDriveKey`, which only knows one derivation.

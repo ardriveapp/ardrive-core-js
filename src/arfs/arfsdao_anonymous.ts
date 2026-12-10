@@ -151,6 +151,22 @@ export class ArFSDAOAnonymous extends ArFSDAOType {
 		super();
 	}
 
+	/** The `drive-key` records the user named to ignore. Held for this instance only, never stored. */
+	protected ignoredDriveKeyRecords: Set<string> = new Set();
+
+	/**
+	 * Leaves the named `drive-key` records out, as if their drives didn't have them (ArweaveFS.md, "Two
+	 * changes at once": only the user may tell a client to ignore records it can't open). A drive with a
+	 * record no password opens, such as junk or another password's change, is otherwise read-only. The ids
+	 * come from `DriveKeyOutdatedError.unopenedTxIds` or `DrivePasswordChangedError.unopenedTxIds`. Held for
+	 * this instance only: pass them again in each run, and only on the user's word.
+	 */
+	public ignoreDriveKeyRecords(txIds: Iterable<TransactionID | string>): void {
+		for (const txId of txIds) {
+			this.ignoredDriveKeyRecords.add(`${txId}`);
+		}
+	}
+
 	/**
 	 * The key every write to a private drive must use: the drive's newest, carrying the rest of its ring
 	 * (ArweaveFS.md, "Drive key versions"). A key already converted is checked again, against records at
@@ -166,7 +182,8 @@ export class ArFSDAOAnonymous extends ArFSDAOType {
 			gatewayApi: this.gatewayApi,
 			driveId: `${driveId}`,
 			owner: `${owner ?? (await this.getOwnerForDriveId(driveId))}`,
-			driveKey
+			driveKey,
+			ignoredRecords: this.ignoredDriveKeyRecords
 		});
 	}
 

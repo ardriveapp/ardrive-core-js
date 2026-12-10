@@ -18,7 +18,7 @@ import {
 } from '../arfs/arfs_entities';
 import { DRIVE_KEY_ID_TAG, driveKeyIdOf } from '../arfs/drive_key_versions';
 import { ArFSPublicFolderTransactionData, ArFSPrivateFolderTransactionData } from '../arfs/tx/arfs_tx_data_types';
-import { TxID } from '../types';
+import { TxID, TransactionID } from '../types';
 import type { CustomMetaDataJsonFields } from '../types/custom_metadata_types';
 import Arweave from 'arweave';
 import { bufferTob64Url } from '../utils/wallet_utils';
@@ -655,6 +655,17 @@ export class ArDriveWeb extends ArDriveAnonymous {
 			owner = await this.getOwnerAddress();
 		}
 		return (this.arFsDao as ArFSDAOAuthenticatedWeb).getDriveSignatureInfo(driveId, owner);
+	}
+
+	/**
+	 * Leaves the named `drive-key` records out, for this instance only, as if their drives didn't have them.
+	 * A drive with a record no password opens (junk, or another password's change) is otherwise read-only.
+	 * Pass the ids from `DriveKeyOutdatedError.unopenedTxIds` or `DrivePasswordChangedError.unopenedTxIds`,
+	 * and only on the user's word: ignoring a real password change writes past it (ArweaveFS.md, "Two
+	 * changes at once").
+	 */
+	ignoreDriveKeyRecords(txIds: Iterable<TransactionID | string>): void {
+		this.arFsDao.ignoreDriveKeyRecords(txIds);
 	}
 
 	/**

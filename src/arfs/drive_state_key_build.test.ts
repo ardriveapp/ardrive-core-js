@@ -94,6 +94,7 @@ describe('building a private drive state with key versions', () => {
 								id: 'record'.padEnd(43, '0'),
 								tags: [
 									{ name: 'Entity-Type', value: 'drive-key' },
+									{ name: 'Cipher', value: 'AES256-GCM' },
 									{ name: 'Drive-Id', value: driveId },
 									{ name: 'Drive-Key-Id', value: k1Id },
 									{ name: 'Cipher-IV', value: Buffer.from(sealed.iv).toString('base64') }
@@ -104,6 +105,7 @@ describe('building a private drive state with key versions', () => {
 				: []
 		}));
 		stub(gatewayApi, 'getTxData').resolves(Buffer.from(sealed.data));
+		stub(gatewayApi, 'getTxDataBounded').resolves(Buffer.from(sealed.data));
 		dao = new ArFSDAO(wallet, fakeArweave);
 		(dao as unknown as { gatewayApi: GatewayAPI }).gatewayApi = gatewayApi;
 		stub(dao, 'getOwnerForDriveId').resolves(ADDR(owner));

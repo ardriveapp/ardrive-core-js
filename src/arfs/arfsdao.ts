@@ -220,7 +220,8 @@ import {
 	driveStateProtectionFor,
 	openWithDriveKey,
 	fetchDriveKeyRecords,
-	openDriveKeyRecordsWithPassword
+	openDriveKeyRecordsWithPassword,
+	withoutIgnored
 } from './drive_key_ring_resolver';
 import { DRIVE_KEY_ARGON2ID_V1 } from '../utils/drive_key_argon2id';
 import { EntityDecryptionError, InvalidFileStateException } from '../types/exceptions';
@@ -2389,11 +2390,15 @@ export class ArFSDAO extends ArFSDAOAnonymous implements IArFSDAO {
 		const signatureInfo = await this.getDriveSignatureInfo(driveId, owner);
 
 		// A drive whose password was changed: the password opens its drive-key records, and so every key.
-		const records = await fetchDriveKeyRecords(this.gatewayApi, `${driveId}`, `${owner}`);
+		// Records the user named to ignore are left out, as if the drive didn't have them.
+		const records = withoutIgnored(
+			await fetchDriveKeyRecords(this.gatewayApi, `${driveId}`, `${owner}`),
+			this.ignoredDriveKeyRecords
+		);
 		const ringKey = await openDriveKeyRecordsWithPassword({ password, wallet, driveId: `${driveId}`, records });
 		if (ringKey) {
-			// A password from between two changes opens only the records up to it
-			if (!ringKey.whole) throw new DrivePasswordChangedError(`${driveId}`);
+			// Records it doesn't open (another password's, or junk) don't stop it reading: the key is not
+			// whole, so writes refuse until the user opens or ignores them (ArweaveFS.md, "Rules for a reader")
 			return ringKey;
 		}
 
@@ -2441,7 +2446,13 @@ export class ArFSDAO extends ArFSDAOAnonymous implements IArFSDAO {
 			throw new Error('Incorrect password: it could not decrypt the target private drive!');
 		}
 		if (records.length > 0) {
-			throw new DrivePasswordChangedError(`${driveId}`);
+			// The password makes the original key but opens no record: it was changed. The original key
+			// reads what was written before the change and never writes.
+			throw new DrivePasswordChangedError(
+				`${driveId}`,
+				opened.driveKey,
+				records.map((r) => r.txId)
+			);
 		}
 		return opened.driveKey;
 	}

@@ -85,6 +85,7 @@ describe('ArDrive private writes to a drive whose password was changed', () => {
 						id: 'record'.padEnd(43, '0'),
 						tags: [
 							{ name: 'Entity-Type', value: 'drive-key' },
+							{ name: 'Cipher', value: 'AES256-GCM' },
 							{ name: 'Drive-Id', value: `${driveId}` },
 							{ name: 'Drive-Key-Id', value: k1Id },
 							{ name: 'Cipher-IV', value: Buffer.from(sealed.iv).toString('base64') }
@@ -94,6 +95,7 @@ describe('ArDrive private writes to a drive whose password was changed', () => {
 			]
 		}));
 		stub(gatewayApi, 'getTxData').resolves(Buffer.from(sealed.data));
+		stub(gatewayApi, 'getTxDataBounded').resolves(Buffer.from(sealed.data));
 		(dao as unknown as { gatewayApi: GatewayAPI }).gatewayApi = gatewayApi;
 
 		stub(dao, 'getOwnerForDriveId').resolves(ADDR(`${'o'.repeat(43)}`));

@@ -32,6 +32,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `parseEntityJson`, `MetadataNotJsonError` and `assertDriveCipher`, and the `EntityDecryptionError` and
   `EntityUnreadableError` exports from the Node entry point.
 
+### Fixed
+
+- **A `drive-key` record no password opens no longer locks a drive's reads.** This follows ArweaveFS.md,
+  "Rules for a reader".
+    - When the password opens some records, it now reads the drive. Writes are refused while any record
+      is unopened. `getPrivateDriveKey` used to throw `DrivePasswordChangedError`. The unopened records are
+      listed in `RingDriveKey.unopenedTxIds` and `DriveKeyOutdatedError.unopenedTxIds`.
+    - When it opens none, but does make the original key, it is still `DrivePasswordChangedError`. That
+      error now carries the original key, which reads the drive's history from before the change, and the
+      unopened record ids. The key is never in the message, JSON or `util.inspect` output.
+    - `ignoreDriveKeyRecords(txIds)` on `ArDrive`, `ArDriveWeb` and the DAOs leaves the named records out, as
+      if the drive didn't have them. It lasts for that instance only and is never stored. Only the user may
+      name records to ignore: ignoring a real password change writes past it.
+- `drive-key` records are read by ArDrive web's rules. A transaction from another owner, for another drive,
+  with no `Cipher: AES256-GCM`, an IV that is not 12 bytes, the `original` or nil key id, a key id that is
+  not a v4 uuid, or over 1 MiB as posted, is junk and is left out. Record bodies are read with a 1 MiB bound.
+- The web build's `getPrivateDriveKey` called both passwords of a drive whose password was changed wrong.
+  It now throws `DriveKeyVersionsUnsupportedError` for a drive with `drive-key` records.
+
+### Added
+
+- `clearDriveKeyRingCache` and `DriveKeyVersionsUnsupportedError`, exported from both entry points.
+- `buildQuery({ withDataSize })` asks for each transaction's declared data size.
+
 ## [5.3.0] - 2026-12-10
 
 ### Added
