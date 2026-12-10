@@ -40,7 +40,7 @@ const stubNodeModulesPlugin = {
         build.onLoad({ filter: /.*/, namespace: 'stub-fs' }, () => {
             return {
                 contents:
-                    'export default {}; export const createWriteStream = () => {}; export const mkdirSync = () => {}; export const mkdir = (path, opts) => Promise.resolve(opts?.recursive ? path : undefined); export const readdirSync = () => []; export const readFileSync = () => Buffer.from(""); export const statSync = () => ({}); export const existsSync = () => false; export const promises = { mkdir: (path, opts) => Promise.resolve(opts?.recursive ? path : undefined), readFile: () => Promise.resolve(Buffer.from("")), writeFile: () => Promise.resolve() }; export const rmSync = () => {}; export const createReadStream = () => ({});',
+                    'export default {}; export const createWriteStream = () => {}; export const mkdirSync = () => {}; export const mkdir = (path, opts) => Promise.resolve(opts?.recursive ? path : undefined); export const readdirSync = () => []; export const readFileSync = () => Buffer.from(""); export const statSync = () => ({}); export const existsSync = () => false; export const promises = { mkdir: (path, opts) => Promise.resolve(opts?.recursive ? path : undefined), readFile: () => Promise.resolve(Buffer.from("")), writeFile: () => Promise.resolve() }; export const rmSync = () => {}; export const renameSync = () => {}; export const lstatSync = () => ({ isSymbolicLink: () => false }); export const realpathSync = (p) => p; export const createReadStream = () => ({});',
                 loader: 'js'
             };
         });

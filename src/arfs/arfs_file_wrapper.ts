@@ -1,5 +1,16 @@
 import { randomBytes } from 'crypto';
-import { createWriteStream, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, Stats, statSync } from 'fs';
+import {
+	createWriteStream,
+	lstatSync,
+	mkdirSync,
+	readdirSync,
+	readFileSync,
+	realpathSync,
+	renameSync,
+	rmSync,
+	Stats,
+	statSync
+} from 'fs';
 import { basename, dirname, join as joinPath, relative as relativePath, resolve as resolveAbsolutePath } from 'path';
 import { Duplex, pipeline, Readable } from 'stream';
 import { promisify } from 'util';
@@ -381,10 +392,16 @@ export class ArFSFolderToUpload extends ArFSBaseEntityToUpload {
 	}
 }
 
-/** Downloads being written, by their temporary path: removed if the process is interrupted. */
+/** The temporary files of downloads being written. */
 const downloadsInProgress = new Set<string>();
 
-function removeDownloadsInProgress(): void {
+/**
+ * Removes the temporary file of every download still being written, synchronously. A download is written to
+ * a temporary file and moved into place only once complete and verified, so an interrupted one leaves its
+ * unverified part behind in that file. An application that handles SIGINT or SIGTERM can call this from its
+ * handler before it exits. The library installs no signal handler of its own.
+ */
+export function removeDownloadsInProgress(): void {
 	for (const tempPath of downloadsInProgress) {
 		try {
 			rmSync(tempPath, { force: true });
@@ -393,25 +410,33 @@ function removeDownloadsInProgress(): void {
 		}
 	}
 	downloadsInProgress.clear();
-	process.removeListener('SIGINT', removeDownloadsInProgress);
-	// A SIGINT listener replaces Node's default exit. Keep that exit, unless the application handles
-	// SIGINT itself and so decides.
-	if (process.listenerCount('SIGINT') === 0) {
-		process.exit(130);
+}
+
+/** Windows refuses a rename while another program (an indexer, antivirus) briefly holds either file open. */
+const RENAME_RETRY_CODES = new Set(['EPERM', 'EACCES', 'EBUSY']);
+const RENAME_ATTEMPTS = 10;
+
+async function renameWithRetry(from: string, to: string): Promise<void> {
+	for (let attempt = 1; ; attempt++) {
+		try {
+			renameSync(from, to);
+			return;
+		} catch (error) {
+			const code = (error as NodeJS.ErrnoException).code;
+			if (process.platform !== 'win32' || !code || !RENAME_RETRY_CODES.has(code) || attempt >= RENAME_ATTEMPTS) {
+				throw error;
+			}
+			await new Promise((resolve) => setTimeout(resolve, attempt * 50));
+		}
 	}
 }
 
-function trackDownload(tempPath: string): void {
-	if (downloadsInProgress.size === 0) {
-		process.on('SIGINT', removeDownloadsInProgress);
-	}
-	downloadsInProgress.add(tempPath);
-}
-
-function untrackDownload(tempPath: string): void {
-	downloadsInProgress.delete(tempPath);
-	if (downloadsInProgress.size === 0) {
-		process.removeListener('SIGINT', removeDownloadsInProgress);
+/** The file a download replaces: what a symbolic link at [path] points to, so the link is kept. */
+function writeTargetOf(path: string): string {
+	try {
+		return lstatSync(path).isSymbolicLink() ? realpathSync(path) : path;
+	} catch {
+		return path;
 	}
 }
 
@@ -425,28 +450,32 @@ export abstract class ArFSFileToDownload {
 	abstract write(): Promise<void>;
 
 	/**
-	 * Writes the streams' output to a temporary file beside [localFilePath], and moves it there only once
-	 * every stream has finished: for private GCM data, once the authentication tag has verified. On any
-	 * failure, or an interrupt, the temporary file is removed, and a file already at [localFilePath] is
-	 * left as it was. Unverified plaintext never stays on disk.
+	 * Writes the download to a temporary file in the target's folder and moves it over [localFilePath] only
+	 * once the streams finish: for private GCM data, once the authentication tag has verified. A download
+	 * that fails leaves no file behind, and a file already at [localFilePath] as it was. A process that is
+	 * killed mid-download leaves its temporary file (`.ardrive-<random>.download`), unless it calls
+	 * {@link removeDownloadsInProgress} as it exits.
 	 */
 	protected async writeAtomically(transform?: Duplex): Promise<void> {
-		const tempPath = joinPath(
-			dirname(this.localFilePath),
-			`.${basename(this.localFilePath)}.${randomBytes(6).toString('hex')}.download`
-		);
-		trackDownload(tempPath);
+		const target = writeTargetOf(this.localFilePath);
+		// A short name of its own, so any name the target can have still works
+		const tempPath = joinPath(dirname(target), `.ardrive-${randomBytes(8).toString('hex')}.download`);
+		downloadsInProgress.add(tempPath);
 		try {
 			const writeStream = createWriteStream(tempPath, { flags: 'wx' }); // TODO: wrap 'fs' in a browser-safe class
 			await (transform
 				? pipelinePromise(this.dataStream, transform, writeStream)
 				: pipelinePromise(this.dataStream, writeStream));
-			renameSync(tempPath, this.localFilePath);
+			await renameWithRetry(tempPath, target);
 		} catch (error) {
-			rmSync(tempPath, { force: true });
+			try {
+				rmSync(tempPath, { force: true });
+			} catch {
+				// The download's own error is the one to report
+			}
 			throw error;
 		} finally {
-			untrackDownload(tempPath);
+			downloadsInProgress.delete(tempPath);
 			this.setLastModifiedDate();
 		}
 	}

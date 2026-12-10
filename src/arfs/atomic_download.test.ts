@@ -1,13 +1,13 @@
 import { expect } from 'chai';
 import { randomBytes } from 'crypto';
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'fs';
+import { existsSync, lstatSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { PassThrough, Readable } from 'stream';
 import { EntityKey } from '../types/entity_key';
 import { fileEncrypt } from '../utils/crypto';
 import { StreamDecrypt } from '../utils/stream_decrypt';
-import { ArFSPrivateFileToDownload, ArFSPublicFileToDownload } from './arfs_file_wrapper';
+import { ArFSPrivateFileToDownload, ArFSPublicFileToDownload, removeDownloadsInProgress } from './arfs_file_wrapper';
 import { ArFSPrivateFile, ArFSPublicFile } from './arfs_entities';
 
 /**
@@ -125,8 +125,7 @@ describe('downloads are written whole or not at all', () => {
 		expect(readdirSync(dir)).to.deep.equal(['public.bin']);
 	});
 
-	it('an interrupt removes the temporary file of a download in progress', async () => {
-		const listenersBefore = process.listenerCount('SIGINT');
+	it('removeDownloadsInProgress removes the temporary file of a download still being written', async () => {
 		const source = new PassThrough();
 		const target = join(dir, 'slow.bin');
 		const writing = new ArFSPublicFileToDownload(
@@ -140,19 +139,54 @@ describe('downloads are written whole or not at all', () => {
 		await new Promise((resolve) => setTimeout(resolve, 50));
 		expect(readdirSync(dir)).to.have.length(1);
 
-		// The application's own handler stands in for the process exiting, so the test runner survives
-		const applicationHandler = () => undefined;
-		process.on('SIGINT', applicationHandler);
-		try {
-			process.emit('SIGINT', 'SIGINT');
-		} finally {
-			process.removeListener('SIGINT', applicationHandler);
-		}
+		removeDownloadsInProgress();
+		// Gone while the download is still open: the cleanup itself removed it, not the error path
+		expect(readdirSync(dir)).to.deep.equal([]);
+
 		source.destroy(new Error('interrupted'));
 		await writing;
-		expect(readdirSync(dir)).to.deep.equal([]);
 		expect(existsSync(target)).to.be.false;
-		// The download's own listener is gone; any other module's is untouched
-		expect(process.listenerCount('SIGINT')).to.equal(listenersBefore);
+	});
+
+	it('installs no signal handler', async () => {
+		const before = process.listenerCount('SIGINT') + process.listenerCount('SIGTERM');
+		const source = new PassThrough();
+		const writing = new ArFSPublicFileToDownload(
+			{ lastModifiedDate: 0 } as unknown as ArFSPublicFile,
+			source,
+			join(dir, 'f.bin')
+		).write();
+		expect(process.listenerCount('SIGINT') + process.listenerCount('SIGTERM')).to.equal(before);
+		source.end(Buffer.from('x'));
+		await writing;
+	});
+
+	it('a file name as long as the file system allows still downloads', async () => {
+		const target = join(dir, `${'n'.repeat(240)}.bin`);
+		await new ArFSPublicFileToDownload(
+			{ lastModifiedDate: 0 } as unknown as ArFSPublicFile,
+			Readable.from([plaintext]),
+			target
+		).write();
+		expect(readFileSync(target).equals(plaintext)).to.be.true;
+	});
+
+	it('a symbolic link at the target is kept, and the file it points to is replaced', async function () {
+		const real = join(dir, 'real.bin');
+		const link = join(dir, 'link.bin');
+		writeFileSync(real, 'old');
+		try {
+			symlinkSync(real, link);
+		} catch {
+			// Windows needs developer mode or an elevated shell to make links
+			this.skip();
+		}
+		await new ArFSPublicFileToDownload(
+			{ lastModifiedDate: 0 } as unknown as ArFSPublicFile,
+			Readable.from([plaintext]),
+			link
+		).write();
+		expect(lstatSync(link).isSymbolicLink()).to.be.true;
+		expect(readFileSync(real).equals(plaintext)).to.be.true;
 	});
 });
