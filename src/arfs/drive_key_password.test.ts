@@ -33,6 +33,7 @@ describe('getPrivateDriveKey on a drive whose password was changed', function ()
 	const oldPassword = 'the first password';
 	const newPassword = 'the second password';
 	const keyId = '3f0e6c1a-8d2b-4f57-9a61-0c5d7e2b4a10';
+	let recordOwner = '';
 
 	let dao: ArFSDAO;
 	let driveId: string;
@@ -81,6 +82,7 @@ describe('getPrivateDriveKey on a drive whose password was changed', function ()
 			Buffer.concat([Buffer.from('drive'), Buffer.from(uuidParse(driveId) as Uint8Array)])
 		);
 		const stretched = await stretchDrivePassword(newPassword, `${await wallet.getAddress()}`);
+		recordOwner = `${await wallet.getAddress()}`;
 		k1 = driveKeyVersionFromStretched({ stretched, walletSignature: signature, driveId, keyId });
 	});
 
@@ -98,6 +100,7 @@ describe('getPrivateDriveKey on a drive whose password was changed', function ()
 		data.set(recordId, Buffer.from(sealed.data));
 		const record = {
 			id: recordId,
+			owner: { address: recordOwner },
 			tags: [
 				{ name: 'Entity-Type', value: 'drive-key' },
 				{ name: 'Cipher', value: 'AES256-GCM' },
@@ -144,6 +147,7 @@ describe('getPrivateDriveKey on a drive whose password was changed', function ()
 			Buffer.concat([Buffer.from('drive'), Buffer.from(uuidParse(driveId) as Uint8Array)])
 		);
 		const stretched = await stretchDrivePassword('the third password', `${await wallet.getAddress()}`);
+		recordOwner = `${await wallet.getAddress()}`;
 		const k2 = driveKeyVersionFromStretched({ stretched, walletSignature: signature, driveId, keyId: k2Id });
 		const records = [
 			{ key: k1, earlier: [k0] },
@@ -154,6 +158,7 @@ describe('getPrivateDriveKey on a drive whose password was changed', function ()
 			data.set(id, Buffer.from(sealed.data));
 			return {
 				id,
+				owner: { address: recordOwner },
 				tags: [
 					{ name: 'Entity-Type', value: 'drive-key' },
 					{ name: 'Cipher', value: 'AES256-GCM' },

@@ -39,11 +39,7 @@ import { buildQuery, DESCENDING_ORDER } from '../utils/query';
 import { parseDriveSignatureType } from '../utils/common_browser';
 import { assertDriveCipher, driveDecrypt } from '../utils/crypto';
 import { openDriveWithSignerPassword } from './crypto_web';
-import {
-	DriveKeyVersionsUnsupportedError,
-	fetchDriveKeyRecords,
-	withoutIgnored
-} from '../arfs/drive_key_ring_resolver';
+import { DriveKeyVersionsUnsupportedError, fetchDriveKeyRecords } from '../arfs/drive_key_ring_resolver';
 import {
 	ArFSPrivateDrive,
 	ArFSPrivateFolder,
@@ -251,8 +247,10 @@ export class ArFSDAOAuthenticatedWeb extends ArFSDAOAuthenticatedBase {
 
 		// The web build doesn't read drive-key records yet: a drive whose password was changed would have
 		// both its passwords called wrong. Records the user named to ignore don't count.
-		const records = withoutIgnored(
-			await fetchDriveKeyRecords(this.gatewayApi, `${driveId}`, `${owner}`),
+		const records = await fetchDriveKeyRecords(
+			this.gatewayApi,
+			`${driveId}`,
+			`${owner}`,
 			this.ignoredDriveKeyRecords
 		);
 		if (records.length > 0) {

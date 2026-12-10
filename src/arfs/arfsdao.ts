@@ -220,8 +220,7 @@ import {
 	driveStateProtectionFor,
 	openWithDriveKey,
 	fetchDriveKeyRecords,
-	openDriveKeyRecordsWithPassword,
-	withoutIgnored
+	openDriveKeyRecordsWithPassword
 } from './drive_key_ring_resolver';
 import { DRIVE_KEY_ARGON2ID_V1 } from '../utils/drive_key_argon2id';
 import { EntityDecryptionError, InvalidFileStateException } from '../types/exceptions';
@@ -2391,8 +2390,10 @@ export class ArFSDAO extends ArFSDAOAnonymous implements IArFSDAO {
 
 		// A drive whose password was changed: the password opens its drive-key records, and so every key.
 		// Records the user named to ignore are left out, as if the drive didn't have them.
-		const records = withoutIgnored(
-			await fetchDriveKeyRecords(this.gatewayApi, `${driveId}`, `${owner}`),
+		const records = await fetchDriveKeyRecords(
+			this.gatewayApi,
+			`${driveId}`,
+			`${owner}`,
 			this.ignoredDriveKeyRecords
 		);
 		const ringKey = await openDriveKeyRecordsWithPassword({ password, wallet, driveId: `${driveId}`, records });

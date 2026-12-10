@@ -160,7 +160,7 @@ function wellFormedRecord(
 	owner: string
 ): { keyId: string; iv: Uint8Array } | undefined {
 	const tag = (name: string) => node.tags.find((t) => t.name === name)?.value;
-	if (node.owner?.address !== undefined && node.owner.address !== owner) return undefined;
+	if (node.owner?.address !== owner) return undefined;
 	if (tag('Entity-Type') !== DRIVE_KEY_ENTITY_TYPE) return undefined;
 	if (tag('Drive-Id')?.toLowerCase() !== driveId.toLowerCase()) return undefined;
 	if (tag('Cipher') !== CIPHER_AES_256_GCM) return undefined;
@@ -180,13 +180,15 @@ function wellFormedRecord(
 
 /**
  * The drive's `drive-key` records, as written by `owner`. Pages through all of them. A transaction whose
- * tags don't make it a record, or that is over 1 MiB as posted, is junk and left out. A body that can't be
- * read throws: a record is never claimed absent on a failure.
+ * tags don't make it a record is junk and left out, as is one over 1 MiB both as posted and as served.
+ * Records named in `ignored` are left out before their bodies are read, so one that can't be read can
+ * still be ignored. Any other body that can't be read throws: a record is never claimed absent on a failure.
  */
 export async function fetchDriveKeyRecords(
 	gatewayApi: GatewayAPI,
 	driveId: string,
-	owner: string
+	owner: string,
+	ignored: IgnoredDriveKeyRecords = NO_IGNORED
 ): Promise<DriveKeyRecordTx[]> {
 	const nodes: {
 		id: string;
@@ -214,10 +216,18 @@ export async function fetchDriveKeyRecords(
 
 	const records: DriveKeyRecordTx[] = [];
 	for (const node of nodes) {
+		if (ignored.has(node.id)) continue;
 		const formed = wellFormedRecord(node, driveId, owner);
 		if (!formed) continue;
-		if (Number(node.data?.size ?? 0) > MAX_RECORD_BYTES) continue;
-		const data = await gatewayApi.getTxDataBounded(TxID(node.id), MAX_RECORD_BYTES);
+		let data: Buffer;
+		try {
+			data = await gatewayApi.getTxDataBounded(TxID(node.id), MAX_RECORD_BYTES);
+		} catch (error) {
+			// Junk only when it is that big as posted too. A gateway that claims a record is huge can't make it
+			// vanish this way, and one that sends a body bigger than was posted is a read that failed.
+			if (Number(node.data?.size ?? 0) > MAX_RECORD_BYTES) continue;
+			throw error;
+		}
 		records.push({ txId: node.id, keyId: formed.keyId, iv: formed.iv, data: new Uint8Array(data) });
 	}
 	return records;
@@ -303,8 +313,8 @@ function resolveFromRecords(
 	const id = resolvedId(params);
 	const held = resolved.get(id);
 	if (held && Date.now() - held.at <= maxAgeMs) return held.ring;
-	const ring = fetchDriveKeyRecords(params.gatewayApi, params.driveId, params.owner).then((records) =>
-		ringFromRecords(params.driveId, driveKey.keyData, withoutIgnored(records, params.ignoredRecords))
+	const ring = fetchDriveKeyRecords(params.gatewayApi, params.driveId, params.owner, params.ignoredRecords).then(
+		(records) => ringFromRecords(params.driveId, driveKey.keyData, withoutIgnored(records, params.ignoredRecords))
 	);
 	const entry = { ring, at: Date.now() };
 	// A failed read is not remembered: the next one tries again.
@@ -543,13 +553,18 @@ export class DriveKeyVersionsUnsupportedError extends Error {
 }
 
 /** The password given made a drive's original key, but the drive's password was changed since. */
+/** Each error's original key, kept off the error itself so no printing or logging of it can reach the key. */
+const originalDriveKeys = new WeakMap<DrivePasswordChangedError, DriveKey>();
+
 export class DrivePasswordChangedError extends Error {
 	/**
 	 * The drive's original key, which the password made: it reads what was written before the change, and
-	 * never writes (ArweaveFS.md: don't unlock the drive for writing). Not enumerable, so it never appears
-	 * when the error is printed, logged or serialized.
+	 * never writes (ArweaveFS.md: don't unlock the drive for writing). It is not a property of the error, so
+	 * it never appears when the error is printed, logged or serialized, `showHidden` included.
 	 */
-	declare readonly originalDriveKey?: DriveKey;
+	get originalDriveKey(): DriveKey | undefined {
+		return originalDriveKeys.get(this);
+	}
 
 	constructor(
 		readonly driveId: string,
@@ -562,7 +577,7 @@ export class DrivePasswordChangedError extends Error {
 	) {
 		super(`The password of drive ${driveId} was changed. Use the new password.`);
 		this.name = 'DrivePasswordChangedError';
-		Object.defineProperty(this, 'originalDriveKey', { value: originalDriveKey, enumerable: false });
+		if (originalDriveKey) originalDriveKeys.set(this, originalDriveKey);
 	}
 }
 

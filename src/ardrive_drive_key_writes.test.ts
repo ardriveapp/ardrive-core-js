@@ -76,13 +76,15 @@ describe('ArDrive private writes to a drive whose password was changed', () => {
 		);
 
 		const gatewayApi = new GatewayApi();
-		stub(gatewayApi, 'gqlRequest').callsFake(async () => ({
+		// A gateway answers with transactions by the owner the query names
+		stub(gatewayApi, 'gqlRequest').callsFake(async ({ query }) => ({
 			pageInfo: { hasNextPage: false },
 			edges: [
 				{
 					cursor: 'c',
 					node: {
 						id: 'record'.padEnd(43, '0'),
+						owner: { address: /owners: \["([^"]+)"\]/.exec(query)?.[1] ?? '' },
 						tags: [
 							{ name: 'Entity-Type', value: 'drive-key' },
 							{ name: 'Cipher', value: 'AES256-GCM' },

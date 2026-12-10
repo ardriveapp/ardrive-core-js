@@ -41,13 +41,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
       listed in `RingDriveKey.unopenedTxIds` and `DriveKeyOutdatedError.unopenedTxIds`.
     - When it opens none, but does make the original key, it is still `DrivePasswordChangedError`. That
       error now carries the original key, which reads the drive's history from before the change, and the
-      unopened record ids. The key is never in the message, JSON or `util.inspect` output.
+      unopened record ids. The key is not a property of the error, so it never appears when the error is
+      printed, logged or serialized, `util.inspect` with `showHidden` included.
     - `ignoreDriveKeyRecords(txIds)` on `ArDrive`, `ArDriveWeb` and the DAOs leaves the named records out, as
       if the drive didn't have them. It lasts for that instance only and is never stored. Only the user may
       name records to ignore: ignoring a real password change writes past it.
-- `drive-key` records are read by ArDrive web's rules. A transaction from another owner, for another drive,
-  with no `Cipher: AES256-GCM`, an IV that is not 12 bytes, the `original` or nil key id, a key id that is
-  not a v4 uuid, or over 1 MiB as posted, is junk and is left out. Record bodies are read with a 1 MiB bound.
+- `drive-key` records are read by ArDrive web's rules. These transactions are junk and are left out:
+    - one with no owner, or another owner, or for another drive;
+    - one without `Cipher: AES256-GCM`, or with an IV that is not 12 bytes;
+    - one with the `original` or nil key id, or a key id that is not a v4 uuid;
+    - one over 1 MiB both as posted and as served.
+  Record bodies are read with a 1 MiB bound. A record the user ignores is left out before its body is read,
+  so one whose body can't be read can still be ignored.
 - The web build's `getPrivateDriveKey` called both passwords of a drive whose password was changed wrong.
   It now throws `DriveKeyVersionsUnsupportedError` for a drive with `drive-key` records.
 

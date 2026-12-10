@@ -92,6 +92,7 @@ describe('building a private drive state with key versions', () => {
 							cursor: 'c',
 							node: {
 								id: 'record'.padEnd(43, '0'),
+								owner: { address: owner },
 								tags: [
 									{ name: 'Entity-Type', value: 'drive-key' },
 									{ name: 'Cipher', value: 'AES256-GCM' },

@@ -50,6 +50,7 @@ describe('private writes to a drive whose password was changed', () => {
 	});
 	const recordNode = {
 		id: 'record'.padEnd(43, '0'),
+		owner: { address: owner },
 		tags: [
 			{ name: 'Entity-Type', value: 'drive-key' },
 			{ name: 'Cipher', value: 'AES256-GCM' },

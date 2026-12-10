@@ -122,7 +122,14 @@ describe('fetchDriveKeyRecords', () => {
 			(n) => recordNode(n, driveId, owner, { 'Drive-Key-Id': '6ba7b810-9dad-11d1-80b4-00c04fd430c8' })
 		],
 		['no key id', (n) => recordNode(n, driveId, owner, { 'Drive-Key-Id': undefined })],
-		['over 1 MiB as posted', (n) => recordNode(n, driveId, owner, {}, 1024 * 1024 + 1)]
+		[
+			'no owner',
+			(n) => {
+				const node = recordNode(n, driveId, owner);
+				delete (node as { owner?: unknown }).owner;
+				return node;
+			}
+		]
 	];
 	for (const [what, make] of junk) {
 		it(`leaves out a transaction with ${what}, and still reads the rest`, async () => {
@@ -130,9 +137,31 @@ describe('fetchDriveKeyRecords', () => {
 		});
 	}
 
-	it('never fetches the body of an oversize record', async () => {
-		await kept([recordNode('huge', driveId, owner, {}, 50 * 1024 * 1024)]);
-		expect(bounded.called).to.be.false;
+	// As ArDrive web reads them: junk only when over 1 MiB both as posted and as served, so a gateway that
+	// claims a record is huge can't make a real one vanish.
+	it('keeps a record a gateway says is huge when its body is small', async () => {
+		expect(await kept([recordNode('claimed-huge', driveId, owner, {}, 50 * 1024 * 1024)])).to.deep.equal([
+			txId('claimed-huge')
+		]);
+	});
+
+	it('leaves out a record over 1 MiB as posted whose body is too big to read, and reads the rest', async () => {
+		bounded.callsFake(async (id: unknown) => {
+			if (`${id}` === txId('huge')) throw new Error('maxContentLength size of 1048576 exceeded');
+			return Buffer.alloc(1040);
+		});
+		expect(
+			await kept([recordNode('huge', driveId, owner, {}, 50 * 1024 * 1024), recordNode('good', driveId, owner)])
+		).to.deep.equal([txId('good')]);
+	});
+
+	it('never reads the body of a record the user ignores', async () => {
+		stub(gatewayApi, 'gqlRequest').resolves(
+			page([recordNode('ignored', driveId, owner), recordNode('good', driveId, owner)])
+		);
+		const records = await fetchDriveKeyRecords(gatewayApi, driveId, owner, new Set([txId('ignored')]));
+		expect(records.map((r) => r.txId)).to.deep.equal([txId('good')]);
+		expect(bounded.calledOnce).to.be.true;
 	});
 
 	it('fails rather than calling a record absent when its body can’t be read', async () => {
@@ -284,6 +313,19 @@ describe('drive-key records no password opens', function () {
 			expect(writing.keyData.equals(original)).to.be.true;
 		});
 
+		it('a record whose body can never be read is released by ignoring it', async () => {
+			(gatewayApi.getTxDataBounded as SinonStub).callsFake(async (id: unknown) => {
+				if (`${id}` === records[0].id) throw new Error('could not fetch: status 404');
+				return data.get(`${id}`)!;
+			});
+			expect(await thrown(() => dao.getPrivateDriveKey(EID(driveId), password))).to.be.instanceOf(Error);
+			clearDriveKeyRingCache();
+			dao.ignoreDriveKeyRecords([records[0].id]);
+			const key = await dao.getPrivateDriveKey(EID(driveId), password);
+			expect(key.keyData.equals(original)).to.be.true;
+			await dao.driveKeyForWriting(EID(driveId), key, ADDR(owner));
+		});
+
 		it('ignoring is per instance: a new one is read-only again', async () => {
 			dao.ignoreDriveKeyRecords([records[0].id]);
 			const other = new ArFSDAO(wallet, fakeArweave);
@@ -336,6 +378,8 @@ describe('drive-key records no password opens', function () {
 			expect(e.originalDriveKey).to.not.equal(undefined);
 			const forms = [
 				original.toString('hex'),
+				// How util.inspect prints a Buffer
+				original.subarray(0, 8).toString('hex').match(/../g)!.join(' '),
 				original.toString('base64'),
 				original.toString('base64').replace(/=+$/, ''),
 				b64u(original)
@@ -345,6 +389,10 @@ describe('drive-key records no password opens', function () {
 				JSON.stringify({ error: e }),
 				inspect(e),
 				inspect(e, { depth: 10 }),
+				inspect(e, { showHidden: true, depth: 10 }),
+				inspect({ error: e }, { showHidden: true, depth: 10 }),
+				JSON.stringify(Object.fromEntries(Object.getOwnPropertyNames(e).map((k) => [k, (e as never)[k]]))),
+				JSON.stringify({ ...e }),
 				e.message,
 				`${e}`
 			];

@@ -84,6 +84,7 @@ describe('drive key rings', () => {
 				cursor: r.txId,
 				node: {
 					id: r.txId,
+					owner: { address: owner },
 					tags: [
 						{ name: 'Entity-Type', value: 'drive-key' },
 						{ name: 'Cipher', value: 'AES256-GCM' },
