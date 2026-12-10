@@ -125,7 +125,8 @@
 	},
 	"files": [
 		"lib/**/*",
-		"dist/web/**/*"
+		"dist/web/**/*",
+		"dist/**/*.d.ts"
 	],
 	"exports": {
 		".": {

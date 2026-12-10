@@ -35,6 +35,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `movePrivateFile` looks up the drive owner by the file's id, not as a folder's.
 - Web build: `getOwnerAddress` accepts a public key given as a string.
+- Web build: the package ships the type declarations the `ardrive-core-js/web` entry imports from
+  outside `dist/web`, so TypeScript consumers of the web entry resolve its types.
 
 ## [5.2.0] - 2026-12-05
 
