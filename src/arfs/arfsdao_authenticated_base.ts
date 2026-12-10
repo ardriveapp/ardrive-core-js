@@ -358,6 +358,7 @@ export abstract class ArFSDAOAuthenticatedBase extends ArFSDAOAnonymous {
 		originalMetaData: ArFSPrivateFile;
 		driveKey: DriveKey;
 	}): Promise<{ metaDataTxId: TransactionID; dataCaches?: string[]; fastFinalityIndexes?: string[] }> {
+		driveKey = await this.driveKeyForWriting(originalMetaData.driveId, driveKey);
 		const transactionData = await ArFSPrivateFileMetadataTransactionData.from(
 			originalMetaData.name,
 			originalMetaData.size,
@@ -366,7 +367,9 @@ export abstract class ArFSDAOAuthenticatedBase extends ArFSDAOAnonymous {
 			originalMetaData.dataContentType,
 			fileId,
 			driveKey,
-			originalMetaData.customMetaDataJson
+			originalMetaData.customMetaDataJson,
+			undefined,
+			originalMetaData.fileKey
 		);
 
 		const { id, dataCaches, fastFinalityIndexes } = await this.uploadMetaData(
@@ -428,6 +431,7 @@ export abstract class ArFSDAOAuthenticatedBase extends ArFSDAOAnonymous {
 		originalMetaData: ArFSPrivateFolder;
 		driveKey: DriveKey;
 	}): Promise<{ metaDataTxId: TransactionID; dataCaches?: string[]; fastFinalityIndexes?: string[] }> {
+		driveKey = await this.driveKeyForWriting(originalMetaData.driveId, driveKey);
 		const transactionData = await ArFSPrivateFolderTransactionData.from(
 			originalMetaData.name,
 			driveKey,
@@ -497,6 +501,7 @@ export abstract class ArFSDAOAuthenticatedBase extends ArFSDAOAnonymous {
 		originalMetaData: ArFSPrivateFile;
 		driveKey: DriveKey;
 	}): Promise<{ metaDataTxId: TransactionID; dataCaches?: string[]; fastFinalityIndexes?: string[] }> {
+		driveKey = await this.driveKeyForWriting(originalMetaData.driveId, driveKey);
 		const transactionData = await ArFSPrivateFileMetadataTransactionData.from(
 			newName, // Updated name
 			originalMetaData.size,
@@ -505,7 +510,9 @@ export abstract class ArFSDAOAuthenticatedBase extends ArFSDAOAnonymous {
 			originalMetaData.dataContentType,
 			fileId,
 			driveKey,
-			originalMetaData.customMetaDataJson
+			originalMetaData.customMetaDataJson,
+			undefined,
+			originalMetaData.fileKey
 		);
 
 		const { id, dataCaches, fastFinalityIndexes } = await this.uploadMetaData(
@@ -567,6 +574,7 @@ export abstract class ArFSDAOAuthenticatedBase extends ArFSDAOAnonymous {
 		originalMetaData: ArFSPrivateFolder;
 		driveKey: DriveKey;
 	}): Promise<{ metaDataTxId: TransactionID; dataCaches?: string[]; fastFinalityIndexes?: string[] }> {
+		driveKey = await this.driveKeyForWriting(originalMetaData.driveId, driveKey);
 		const transactionData = await ArFSPrivateFolderTransactionData.from(
 			newName, // Updated name
 			driveKey,
@@ -645,6 +653,7 @@ export abstract class ArFSDAOAuthenticatedBase extends ArFSDAOAnonymous {
 			Pick<TurboUploadDataItemResponse, 'dataCaches' | 'fastFinalityIndexes'>
 		>
 	> {
+		driveKey = await this.driveKeyForWriting(drive.driveId, driveKey);
 		const objectMetaData = new ArFSPrivateDriveMetaDataPrototype(
 			drive.driveId,
 			await ArFSPrivateDriveTransactionData.from(

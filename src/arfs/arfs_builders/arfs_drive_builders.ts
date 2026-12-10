@@ -25,6 +25,7 @@ import { DRIVE_KEY_DERIVATION_TAG } from '../../utils/drive_key_argon2id';
 import { parseDriveSignatureType } from '../../utils/common_browser';
 import { ArFSPrivateDriveKeyless } from '../arfs_entities';
 import { GatewayAPI } from '../../utils/gateway_api';
+import { openWithDriveKey } from '../drive_key_ring_resolver';
 
 export interface DriveMetaDataTransactionData extends EntityMetaDataTransactionData {
 	name: string;
@@ -227,12 +228,16 @@ export class ArFSPrivateDriveBuilder extends ArFSDriveBuilder<ArFSPrivateDrive> 
 		) {
 			const txData = await this.getDataForTxID(this.txId);
 			const dataBuffer = Buffer.from(txData);
-			const decryptedDriveBuffer: Buffer = await driveDecrypt(
-				this.cipherIV,
-				this.driveKey,
-				dataBuffer,
-				this.cipher
-			);
+			const cipherIV = this.cipherIV;
+			const cipher = this.cipher;
+			const { result: decryptedDriveBuffer } = await openWithDriveKey({
+				gatewayApi: this.gatewayApi,
+				driveId: `${this.driveId}`,
+				owner: this.txOwner ?? (this.owner ? `${this.owner}` : undefined),
+				driveKey: this.driveKey,
+				hint: this.driveKeyIdTag,
+				attempt: (key) => driveDecrypt(cipherIV, key, dataBuffer, cipher)
+			});
 			const decryptedDriveString: string = BufferToString(decryptedDriveBuffer);
 			const decryptedDriveJSON: DriveMetaDataTransactionData = await JSON.parse(decryptedDriveString);
 

@@ -214,6 +214,8 @@ describe('ArDrive class - integrated', () => {
 	const validEntityName = 'some happy file name which is valid.txt';
 
 	beforeEach(() => {
+		// These drives never changed their password: the gateway holds no drive key records for them
+		stub(fakeGatewayApi, 'gqlRequest').resolves({ edges: [], pageInfo: { hasNextPage: false } } as never);
 		// Set pricing algo up as x = y (bytes = Winston)
 		stub(arweaveOracle, 'getWinstonPriceForByteCount').callsFake((input) => Promise.resolve(W(+input)));
 
@@ -2084,6 +2086,8 @@ describe('ArDrive class - integrated', () => {
 
 			beforeEach(() => {
 				stub(arfsDao, 'getPrivateFile').returns(stubPrivateFile({ fileName: stubFileName }));
+				// Every write checks the drive's key records, which its owner wrote
+				stub(arfsDao, 'getOwnerForDriveId').resolves(walletOwner);
 				stub(arfsDao, 'getPrivateEntityNamesInFolder').resolves([stubFileName, conflictingName]);
 			});
 
@@ -2293,6 +2297,8 @@ describe('ArDrive class - integrated', () => {
 
 			beforeEach(() => {
 				stub(arfsDao, 'getPrivateFolder').returns(stubPrivateFolder({ folderName: stubFileName }));
+				// Every write checks the drive's key records, which its owner wrote
+				stub(arfsDao, 'getOwnerForDriveId').resolves(walletOwner);
 				stub(arfsDao, 'getPrivateEntityNamesInFolder').resolves([stubFileName, conflictingName]);
 			});
 

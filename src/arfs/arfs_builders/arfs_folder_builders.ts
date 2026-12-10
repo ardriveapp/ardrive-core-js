@@ -15,6 +15,7 @@ import { BufferToString } from '../../utils/common_browser';
 import { ArFSPublicFolder, ArFSPrivateFolder } from '../arfs_entities';
 import { fakeEntityId } from '../../utils/constants';
 import { GatewayAPI } from '../../utils/gateway_api';
+import { openWithDriveKey } from '../drive_key_ring_resolver';
 
 export const ROOT_FOLDER_ID_PLACEHOLDER = 'root folder';
 
@@ -181,12 +182,16 @@ export class ArFSPrivateFolderBuilder extends ArFSFolderBuilder<ArFSPrivateFolde
 			const txData = await this.getDataForTxID(this.txId);
 			const dataBuffer = Buffer.from(txData);
 
-			const decryptedFolderBuffer: Buffer = await fileDecrypt(
-				this.cipherIV,
-				this.driveKey,
-				dataBuffer,
-				this.cipher
-			);
+			const cipherIV = this.cipherIV;
+			const cipher = this.cipher;
+			const { result: decryptedFolderBuffer } = await openWithDriveKey({
+				gatewayApi: this.gatewayApi,
+				driveId: `${this.driveId}`,
+				owner: this.txOwner ?? (this.owner ? `${this.owner}` : undefined),
+				driveKey: this.driveKey,
+				hint: this.driveKeyIdTag,
+				attempt: (key) => fileDecrypt(cipherIV, key, dataBuffer, cipher)
+			});
 			const decryptedFolderString: string = BufferToString(decryptedFolderBuffer);
 			const decryptedFolderJSON = await JSON.parse(decryptedFolderString);
 

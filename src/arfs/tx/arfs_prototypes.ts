@@ -34,6 +34,7 @@ import {
 import { ArFSDataToUpload } from '../arfs_file_wrapper';
 import { WithDriveKey } from '../arfs_entity_result_factory';
 import { DRIVE_KEY_DERIVATION_TAG } from '../../utils/drive_key_argon2id';
+import { DRIVE_KEY_ID_TAG, driveKeyIdOf } from '../drive_key_versions';
 
 export abstract class ArFSObjectMetadataPrototype {
 	public abstract readonly objectData: ArFSObjectTransactionData;
@@ -162,6 +163,7 @@ export class ArFSPrivateDriveMetaDataPrototype extends ArFSDriveMetaDataPrototyp
 		if (this.objectData.driveKeyDerivation) {
 			tags.push({ name: DRIVE_KEY_DERIVATION_TAG, value: this.objectData.driveKeyDerivation });
 		}
+		pushDriveKeyId(tags, driveKeyIdOf(this.objectData.driveKey));
 
 		return tags;
 	}
@@ -226,6 +228,7 @@ export class ArFSPrivateFolderMetaDataPrototype extends ArFSFolderMetaDataProtot
 		]) {
 			tags.push(tag);
 		}
+		pushDriveKeyId(tags, driveKeyIdOf(this.objectData.driveKey));
 
 		return tags;
 	}
@@ -401,6 +404,7 @@ export class ArFSPrivateFileMetaDataPrototype extends ArFSFileMetaDataPrototype 
 		]) {
 			tags.push(tag);
 		}
+		pushDriveKeyId(tags, this.objectData.driveKeyId);
 
 		return tags;
 	}
@@ -485,7 +489,15 @@ export class ArFSPrivateFileDataPrototype extends ArFSFileDataPrototype {
 		]) {
 			tags.push(tag);
 		}
+		pushDriveKeyId(tags, this.objectData.driveKeyId);
 
 		return tags;
+	}
+}
+
+/** `Drive-Key-Id` on an entity written with a key other than the drive's original (ArweaveFS.md). */
+function pushDriveKeyId(tags: GQLTagInterface[], driveKeyId: string | undefined): void {
+	if (driveKeyId) {
+		tags.push({ name: DRIVE_KEY_ID_TAG, value: driveKeyId });
 	}
 }

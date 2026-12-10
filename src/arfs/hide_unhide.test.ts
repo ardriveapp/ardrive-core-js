@@ -287,6 +287,9 @@ describe('ArFSDAO hide/unhide writes a no-op revision that only flips isHidden',
 		// Never touch the network or send a transaction
 		stub(arfsDao as any, 'getDriveOwnerForFileId').resolves(stubArweaveAddress());
 		stub(arfsDao as any, 'getDriveOwnerForFolderId').resolves(stubArweaveAddress());
+		// A private write looks for the drive's key records: this drive has none
+		stub(arfsDao as any, 'getOwnerForDriveId').resolves(stubArweaveAddress());
+		stub((arfsDao as any).gatewayApi, 'gqlRequest').resolves({ pageInfo: { hasNextPage: false }, edges: [] });
 	});
 
 	it('hidePublicFile writes isHidden:true while preserving name and lastModifiedDate', async () => {

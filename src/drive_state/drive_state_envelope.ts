@@ -11,6 +11,7 @@
  * whoever wrote the stream.
  */
 import { Gunzip, gzipSync } from 'fflate';
+import type { DriveKeyRing } from '../arfs/drive_key_versions';
 import * as zlib from 'zlib';
 import { DRIVE_STATE_CIPHER, DRIVE_STATE_MAX_PLAINTEXT_BYTES } from './drive_state_tags';
 import { driveStateCipher } from './drive_state_cipher';
@@ -20,7 +21,30 @@ const GZIP_MAGIC = [0x1f, 0x8b];
 const SQLITE_HEADER = Buffer.concat([Buffer.from('SQLite format 3', 'ascii'), Buffer.from([0])]);
 
 /** What a reader's own drive record says about the drive's encryption. */
-export type DriveStateProtection = { kind: 'public' } | { kind: 'private'; driveKey: Uint8Array };
+export type DriveStateProtection =
+	| { kind: 'public' }
+	| {
+			kind: 'private';
+			/** The newest key of the drive: what an artifact is sealed under. */
+			driveKey: Uint8Array;
+			/**
+			 * Every key of the drive the caller holds, for a drive whose password was changed. An artifact is
+			 * opened with the key its `Drive-Key-Id` tag names (none: the original), and never with another.
+			 * Absent, `driveKey` is the drive's one key.
+			 */
+			ring?: DriveKeyRing;
+	  };
+
+/** The key a private artifact tagged `keyId` (none: the original) opens with, or undefined when not held. */
+export function keyForDriveState(
+	protection: Extract<DriveStateProtection, { kind: 'private' }>,
+	keyId?: string
+): Uint8Array | undefined {
+	if (!protection.ring) {
+		return keyId === undefined ? protection.driveKey : undefined;
+	}
+	return protection.ring.byId(keyId)?.bytes;
+}
 
 export interface SealedDriveState {
 	body: Uint8Array;
@@ -161,7 +185,7 @@ export function gunzipBoundedPortable(compressed: Uint8Array, limit = DRIVE_STAT
  */
 export async function openDriveState(
 	body: Uint8Array,
-	envelope: { cipher?: string; nonce?: Uint8Array },
+	envelope: { cipher?: string; nonce?: Uint8Array; driveKeyId?: string },
 	protection: DriveStateProtection,
 	limit = DRIVE_STATE_MAX_PLAINTEXT_BYTES
 ): Promise<Uint8Array> {
@@ -181,8 +205,15 @@ export async function openDriveState(
 
 	let compressed = body;
 	if (protection.kind === 'private') {
+		const key = keyForDriveState(protection, envelope.driveKeyId);
+		if (!key) {
+			refuse(
+				'decrypt-failed',
+				`the artifact is sealed under drive key ${envelope.driveKeyId}, which the key given does not hold`
+			);
+		}
 		try {
-			compressed = await driveStateCipher().decrypt(protection.driveKey, envelope.nonce!, body);
+			compressed = await driveStateCipher().decrypt(key, envelope.nonce!, body);
 		} catch (e) {
 			refuse('decrypt-failed', `the body did not decrypt under the drive key: ${e}`);
 		}

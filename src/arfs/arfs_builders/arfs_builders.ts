@@ -24,6 +24,7 @@ import {
 } from '../../types';
 import { GatewayAPI } from '../../utils/gateway_api';
 import { isSameBlockLaterRevision } from '../../utils/revision_order';
+import { DRIVE_KEY_ID_TAG } from '../drive_key_versions';
 
 /**
  * How many revisions a single-entity lookup fetches, so that revisions mined in the same block
@@ -106,6 +107,10 @@ export abstract class ArFSMetadataEntityBuilder<T extends ArFSEntity> {
 	boost?: FeeMultiple;
 	protected readonly entityId: AnyEntityID;
 	protected readonly gatewayApi: GatewayAPI;
+	/** The entity's `Drive-Key-Id`: the drive key it was written with, when not the original. */
+	driveKeyIdTag?: string;
+	/** Who posted the transaction: the owner whose `drive-key` records name the drive's keys. */
+	txOwner?: string;
 	protected readonly owner?: ArweaveAddress;
 
 	customMetaData: CustomMetaData = {};
@@ -158,6 +163,7 @@ export abstract class ArFSMetadataEntityBuilder<T extends ArFSEntity> {
 			}
 		}
 		this.txId = TxID(node.id);
+		this.txOwner = node.owner?.address;
 		// Extract block height if available
 		if (node.block) {
 			this.blockHeight = node.block.height;
@@ -192,6 +198,10 @@ export abstract class ArFSMetadataEntityBuilder<T extends ArFSEntity> {
 					break;
 				case 'Boost':
 					this.boost = new FeeMultiple(+value);
+					break;
+				case DRIVE_KEY_ID_TAG:
+					// Never custom metadata: a write would copy a stale key id forward.
+					this.driveKeyIdTag = value.toLowerCase();
 					break;
 				default:
 					unparsedTags.push(tag);

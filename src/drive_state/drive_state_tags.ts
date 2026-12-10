@@ -21,7 +21,9 @@ export const DriveStateTagName = {
 	dataEnd: 'Data-End',
 	entityCount: 'Entity-Count',
 	cipher: 'Cipher',
-	cipherIV: 'Cipher-IV'
+	cipherIV: 'Cipher-IV',
+	/** The drive key a private artifact is sealed under, when not the original (ArweaveFS.md, "Drive key versions") */
+	driveKeyId: 'Drive-Key-Id'
 } as const;
 
 /** The `Entity-Type` tag value that identifies a Drive State transaction. */

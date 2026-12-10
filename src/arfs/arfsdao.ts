@@ -205,12 +205,21 @@ import {
 import { assertDataRootsMatch, rePrepareV2Tx } from '../utils/arfsdao_utils';
 import { TurboUploadDataItemResponse } from '@ardrive/turbo-sdk';
 import { ArFSDataToUpload, ArFSFolderToUpload } from './arfs_file_wrapper';
-import { DriveKey, withDriveKeyDerivation } from '../types/entity_key';
+import { DriveKey, EntityKey, withDriveKeyDerivation } from '../types/entity_key';
 import { DrivePrivacy } from '../types/type_guards';
 import { DriveSignatureInfo, DriveSignatureType } from '../types/types';
 import { errorMessage } from '../utils/error_message';
 import { parseDriveSignatureType } from '../utils/common_browser';
 import { openDriveWithPassword } from './drive_key_candidates';
+import { DRIVE_KEY_ID_TAG } from './drive_key_versions';
+import {
+	DrivePasswordChangedError,
+	RingDriveKey,
+	driveStateProtectionFor,
+	openWithDriveKey,
+	fetchDriveKeyRecords,
+	openDriveKeyRecordsWithPassword
+} from './drive_key_ring_resolver';
 import { DRIVE_KEY_ARGON2ID_V1 } from '../utils/drive_key_argon2id';
 import { EntityDecryptionError, InvalidFileStateException } from '../types/exceptions';
 import { privateEntitiesFromContents } from '../drive_state/drive_state_entities';
@@ -805,18 +814,18 @@ export class ArFSDAO extends ArFSDAOAnonymous implements IArFSDAO {
 			),
 			metaDataBaseReward
 		);
-		const owner = await this.getDriveOwnerForFolderId(originalMetaData.entityId);
-		this.caches.privateFileCache.remove({
-			fileId: originalMetaData.entityId,
-			owner,
-			fileKey: transactionData.fileKey
-		});
+		const owner = await this.getDriveOwnerForFileId(originalMetaData.entityId);
+		await this.forgetPrivateFile(originalMetaData.entityId, owner, originalMetaData.driveKey, [
+			transactionData.fileKey,
+			originalMetaData.fileKey
+		]);
 
 		return {
 			dataTxId: originalMetaData.dataTxId,
 			metaDataTxId: id,
 			metaDataTxReward: metaDataBaseReward?.reward,
-			fileKey: transactionData.fileKey,
+			// The key that opens the data, which an edit keeps: not the one the new metadata is under
+			fileKey: originalMetaData.fileKey ?? transactionData.fileKey,
 			dataCaches,
 			fastFinalityIndexes
 		};
@@ -1096,7 +1105,8 @@ export class ArFSDAO extends ArFSDAOAnonymous implements IArFSDAO {
 	 *
 	 * @remarks when one of the uploads fail, this method will continue to upload the rest of the files and folders
 	 */
-	public async uploadAllEntitiesToTurbo(uploadStats: UploadStats[]): Promise<ArFSUploadEntitiesResult> {
+	public async uploadAllEntitiesToTurbo(stats: UploadStats[]): Promise<ArFSUploadEntitiesResult> {
+		const uploadStats = await this.withWritingKeys(stats);
 		const results: ArFSUploadEntitiesResult = { fileResults: [], folderResults: [], bundleResults: [] };
 
 		const totalContentCountsToUpload: { numFiles: number; numFolders: number } = uploadStats.reduce(
@@ -1322,10 +1332,35 @@ export class ArFSDAO extends ArFSDAOAnonymous implements IArFSDAO {
 		};
 	}
 
-	public async uploadAllEntities({
-		bundlePlans,
-		v2TxPlans
-	}: CalculatedUploadPlan): Promise<ArFSUploadEntitiesResult> {
+	/** The stats with a private entity's drive key replaced by the drive's newest (idempotent) */
+	private async withWritingKey<S extends UploadStats>(stats: S): Promise<S> {
+		if (!stats.driveKey) {
+			return stats;
+		}
+		const driveKey = await this.driveKeyForWriting(stats.destDriveId, stats.driveKey, stats.owner);
+		return driveKey === stats.driveKey ? stats : { ...stats, driveKey };
+	}
+
+	private async withWritingKeys<S extends UploadStats>(stats: S[]): Promise<S[]> {
+		return Promise.all(stats.map((s) => this.withWritingKey(s)));
+	}
+
+	public async uploadAllEntities(uploadPlan: CalculatedUploadPlan): Promise<ArFSUploadEntitiesResult> {
+		const bundlePlans = await Promise.all(
+			uploadPlan.bundlePlans.map(async (plan) => ({
+				...plan,
+				uploadStats: await this.withWritingKeys(plan.uploadStats)
+			}))
+		);
+		const keyed = async <P extends { uploadStats: UploadStats }>(plans: P[]): Promise<P[]> =>
+			Promise.all(
+				plans.map(async (plan) => ({ ...plan, uploadStats: await this.withWritingKey(plan.uploadStats) }))
+			);
+		const v2TxPlans: CalculatedUploadPlan['v2TxPlans'] = {
+			fileAndMetaDataPlans: await keyed(uploadPlan.v2TxPlans.fileAndMetaDataPlans),
+			fileDataOnlyPlans: await keyed(uploadPlan.v2TxPlans.fileDataOnlyPlans),
+			folderMetaDataPlans: await keyed(uploadPlan.v2TxPlans.folderMetaDataPlans)
+		};
 		const results: ArFSUploadEntitiesResult = { fileResults: [], folderResults: [], bundleResults: [] };
 		const { fileAndMetaDataPlans, fileDataOnlyPlans, folderMetaDataPlans: folderMetaDataPlan } = v2TxPlans;
 
@@ -1772,6 +1807,32 @@ export class ArFSDAO extends ArFSDAOAnonymous implements IArFSDAO {
 			cacheKey,
 			new ArFSPrivateFolderBuilder(folderId, this.gatewayApi, driveKey, owner).build()
 		);
+	}
+
+	/**
+	 * Drops a file from the cache under every key it may have been put with. Reads put it under the file key
+	 * made from the drive key they were given (a metadata key), which is not the file's own key once its
+	 * metadata is under a newer drive key than its data, so `fileKey` alone would leave a stale entry.
+	 */
+	private async forgetPrivateFile(
+		fileId: FileID,
+		owner: ArweaveAddress,
+		driveKey: DriveKey,
+		fileKeys: (FileKey | undefined)[] = []
+	): Promise<void> {
+		const keys: (FileKey | undefined)[] = [...fileKeys];
+		const driveKeys: DriveKey[] = [driveKey];
+		if (driveKey instanceof RingDriveKey) {
+			driveKeys.push(...driveKey.ring.keys.map((v) => new EntityKey(Buffer.from(v.bytes))));
+		}
+		for (const key of driveKeys) {
+			keys.push(await deriveFileKey(`${fileId}`, key));
+		}
+		for (const fileKey of keys) {
+			if (fileKey) {
+				this.caches.privateFileCache.remove({ fileId, owner, fileKey });
+			}
+		}
 	}
 
 	async getPrivateFile(fileId: FileID, driveKey: DriveKey, owner: ArweaveAddress): Promise<ArFSPrivateFile> {
@@ -2317,14 +2378,47 @@ export class ArFSDAO extends ArFSDAOAnonymous implements IArFSDAO {
 		if (tag(gqlTagNameRecord.drivePrivacy) === 'public') {
 			throw new Error('Drive is public');
 		}
-		const cipherIV = tag(gqlTagNameRecord.cipherIv);
+		let cipherIV = tag(gqlTagNameRecord.cipherIv);
 		if (!cipherIV) {
 			throw new Error('Target private drive has no "Cipher-IV" tag!');
 		}
-		const cipher = tag('Cipher') ?? undefined;
+		let cipher = tag('Cipher') ?? undefined;
 
 		const signatureInfo = await this.getDriveSignatureInfo(driveId, owner);
-		const data = await this.gatewayApi.getTxData(TxID(node.id));
+
+		// A drive whose password was changed: the password opens its drive-key records, and so every key.
+		const records = await fetchDriveKeyRecords(this.gatewayApi, `${driveId}`, `${owner}`);
+		const ringKey = await openDriveKeyRecordsWithPassword({ password, wallet, driveId: `${driveId}`, records });
+		if (ringKey) {
+			// A password from between two changes opens only the records up to it
+			if (!ringKey.whole) throw new DrivePasswordChangedError(`${driveId}`);
+			return ringKey;
+		}
+
+		// Its first entry is under the original key whatever was written since: an old password opens that
+		// one, and is told the password changed rather than that it is wrong.
+		let data: Buffer;
+		if (records.length > 0) {
+			const earliest = await this.gatewayApi.gqlRequest(
+				buildQuery({
+					tags: [
+						{ name: 'Drive-Id', value: `${driveId}` },
+						{ name: 'Entity-Type', value: 'drive' }
+					],
+					owner,
+					sort: ASCENDING_ORDER,
+					first: 1
+				})
+			);
+			assertDriveEdgesFound(driveId, earliest.edges);
+			const first = earliest.edges[0].node;
+			const firstTag = (name: string) => first.tags.find((t) => t.name === name)?.value;
+			cipherIV = firstTag(gqlTagNameRecord.cipherIv) ?? cipherIV;
+			cipher = firstTag('Cipher') ?? undefined;
+			data = await this.gatewayApi.getTxData(TxID(first.id));
+		} else {
+			data = await this.gatewayApi.getTxData(TxID(node.id));
+		}
 
 		const opened = await openDriveWithPassword({
 			password,
@@ -2339,6 +2433,9 @@ export class ArFSDAO extends ArFSDAOAnonymous implements IArFSDAO {
 		});
 		if (!opened) {
 			throw new Error('Incorrect password: it could not decrypt the target private drive!');
+		}
+		if (records.length > 0) {
+			throw new DrivePasswordChangedError(`${driveId}`);
 		}
 		return opened.driveKey;
 	}
@@ -2424,7 +2521,8 @@ export class ArFSDAO extends ArFSDAOAnonymous implements IArFSDAO {
 				// (large) file data even though the file's METADATA is AES256-GCM, so this must
 				// come from the data tx, not the metadata entity. Absent => GCM default.
 				const cipher = tags.find((tag) => tag.name === 'Cipher')?.value;
-				result.push({ txId, cipherIV, cipher });
+				const driveKeyId = tags.find((tag) => tag.name === DRIVE_KEY_ID_TAG)?.value;
+				result.push({ txId, cipherIV, cipher, driveKeyId });
 			});
 		}
 		return result;
@@ -2524,6 +2622,7 @@ export class ArFSDAO extends ArFSDAOAnonymous implements IArFSDAO {
 		driveKey
 	}: ArFSRenamePrivateFileParams): Promise<ArFSRenamePrivateFileResult> {
 		const entityId = file.fileId;
+		driveKey = await this.driveKeyForWriting(file.driveId, driveKey);
 		const objectMetaData = new ArFSPrivateFileMetaDataPrototype(
 			await ArFSPrivateFileMetadataTransactionData.from(
 				newName,
@@ -2533,7 +2632,9 @@ export class ArFSDAO extends ArFSDAOAnonymous implements IArFSDAO {
 				file.dataContentType,
 				entityId,
 				driveKey,
-				file.customMetaDataJson
+				file.customMetaDataJson,
+				undefined,
+				file.fileKey
 			),
 			file.driveId,
 			entityId,
@@ -2548,7 +2649,7 @@ export class ArFSDAO extends ArFSDAOAnonymous implements IArFSDAO {
 
 		// Invalidate any cached entry
 		const owner = await this.getDriveOwnerForFileId(entityId);
-		this.caches.privateFileCache.remove({ fileId: entityId, fileKey: file.fileKey, owner });
+		await this.forgetPrivateFile(entityId, owner, driveKey, [file.fileKey]);
 
 		return {
 			entityId,
@@ -2597,6 +2698,7 @@ export class ArFSDAO extends ArFSDAOAnonymous implements IArFSDAO {
 		metadataRewardSettings,
 		driveKey
 	}: ArFSRenamePrivateFolderParams): Promise<ArFSRenamePrivateFolderResult> {
+		driveKey = await this.driveKeyForWriting(folder.driveId, driveKey);
 		const objectMetaData = new ArFSPrivateFolderMetaDataPrototype(
 			folder.driveId,
 			folder.entityId,
@@ -2674,6 +2776,7 @@ export class ArFSDAO extends ArFSDAOAnonymous implements IArFSDAO {
 		driveKey
 	}: ArFSHidePrivateFileParams): Promise<ArFSRenamePrivateFileResult> {
 		const entityId = file.fileId;
+		driveKey = await this.driveKeyForWriting(file.driveId, driveKey);
 		const objectMetaData = new ArFSPrivateFileMetaDataPrototype(
 			await ArFSPrivateFileMetadataTransactionData.from(
 				file.name,
@@ -2684,7 +2787,8 @@ export class ArFSDAO extends ArFSDAOAnonymous implements IArFSDAO {
 				entityId,
 				driveKey,
 				file.customMetaDataJson,
-				isHidden
+				isHidden,
+				file.fileKey
 			),
 			file.driveId,
 			entityId,
@@ -2699,7 +2803,7 @@ export class ArFSDAO extends ArFSDAOAnonymous implements IArFSDAO {
 
 		// Invalidate any cached entry
 		const owner = await this.getDriveOwnerForFileId(entityId);
-		this.caches.privateFileCache.remove({ fileId: entityId, fileKey: file.fileKey, owner });
+		await this.forgetPrivateFile(entityId, owner, driveKey, [file.fileKey]);
 
 		return {
 			entityId,
@@ -2748,6 +2852,7 @@ export class ArFSDAO extends ArFSDAOAnonymous implements IArFSDAO {
 		metadataRewardSettings,
 		driveKey
 	}: ArFSHidePrivateFolderParams): Promise<ArFSRenamePrivateFolderResult> {
+		driveKey = await this.driveKeyForWriting(folder.driveId, driveKey);
 		const objectMetaData = new ArFSPrivateFolderMetaDataPrototype(
 			folder.driveId,
 			folder.entityId,
@@ -2810,6 +2915,7 @@ export class ArFSDAO extends ArFSDAOAnonymous implements IArFSDAO {
 		metadataRewardSettings,
 		driveKey
 	}: ArFSRenamePrivateDriveParams): Promise<ArFSRenamePrivateDriveResult> {
+		driveKey = await this.driveKeyForWriting(drive.driveId, driveKey);
 		const objectMetaData = new ArFSPrivateDriveMetaDataPrototype(
 			drive.driveId,
 			await ArFSPrivateDriveTransactionData.from(
@@ -2895,12 +3001,15 @@ export class ArFSDAO extends ArFSDAOAnonymous implements IArFSDAO {
 				);
 				const absoluteLocalFilePath = joinPath(destFolderPath, relativeFilePath);
 
-				const dataStream = await this.getPrivateDataStream(file);
-				const fileKey = await deriveFileKey(`${file.fileId}`, driveKey);
 				const fileCipherIVResult = cipherIVMap[`${file.dataTxId}`];
 				if (!fileCipherIVResult) {
 					throw new Error(`Could not find the CipherIV for the private file with ID ${file.fileId}`);
 				}
+				// The key the file's metadata gives its data: after a password change, the data may be under
+				// an earlier drive key than the one given.
+				const fileKey = file.fileKey ?? (await deriveFileKey(`${file.fileId}`, driveKey));
+				await this.checkPrivateDataKey({ ...file, fileKey }, driveKey, fileCipherIVResult, owner);
+				const dataStream = await this.getPrivateDataStream(file);
 				// AES256-CTR (ardrive-web streamed large files) has no auth tag; only fetch one
 				// for the authenticated GCM path (absent Cipher => GCM default). The data stream
 				// still covers the full CTR ciphertext — see the +16/-16 range cancellation note in
@@ -3069,14 +3178,17 @@ export class ArFSDAO extends ArFSDAOAnonymous implements IArFSDAO {
 		producer: string;
 		log?: (line: string) => void;
 	}): Promise<BuiltDriveState> {
+		// Publishing is a write: sealed under the drive's newest key, which an earlier one cannot do
+		const writeKey = await this.driveKeyForWriting(driveId, driveKey, owner);
+		const protection = driveStateProtectionFor(writeKey);
 		return buildDriveState({
 			driveId: `${driveId}`,
 			owner: `${owner}`,
-			protection: { kind: 'private', driveKey: driveKey.keyData },
+			protection,
 			producer,
 			driveStateId: uuidv4(),
 			log,
-			published: await this.publishedDriveState(driveId, owner, { kind: 'private', driveKey: driveKey.keyData }),
+			published: await this.publishedDriveState(driveId, owner, protection),
 			chain: this.driveStateChain(driveId, owner, true, async (node, data) => {
 				const tag = (name: string) => node.tags.find((t) => t.name === name)?.value;
 				const cipherIV = tag('Cipher-IV');
@@ -3084,11 +3196,25 @@ export class ArFSDAO extends ArFSDAOAnonymous implements IArFSDAO {
 				if (!cipherIV) {
 					throw new Error(`${node.id} has no Cipher-IV`);
 				}
-				const plaintext =
-					tag('Entity-Type') === 'file'
-						? await fileDecrypt(cipherIV, await deriveFileKey(tag('File-Id') ?? '', driveKey), data, cipher)
-						: await driveDecrypt(cipherIV, driveKey, data, cipher);
-				return JSON.parse(plaintext.toString('utf8'));
+				const isFile = tag('Entity-Type') === 'file';
+				const hint = tag(DRIVE_KEY_ID_TAG)?.toLowerCase();
+				// Each entity opens with the key it names; a drive whose password never changed only has one
+				const { result, version } = await openWithDriveKey({
+					gatewayApi: this.gatewayApi,
+					driveId: `${driveId}`,
+					owner: `${owner}`,
+					driveKey: writeKey,
+					hint,
+					attempt: async (key) =>
+						isFile
+							? fileDecrypt(cipherIV, await deriveFileKey(tag('File-Id') ?? '', key), data, cipher)
+							: driveDecrypt(cipherIV, key, data, cipher)
+				});
+				// The row records the tag, so a row opened by a key its tag doesn't name would be read with the wrong one
+				if (version?.tagValue !== (hint === 'original' ? undefined : hint)) {
+					throw new Error(`${node.id} is under drive key ${version?.id}, not the one its tag names`);
+				}
+				return JSON.parse(result.toString('utf8'));
 			})
 		});
 	}
@@ -3117,11 +3243,12 @@ export class ArFSDAO extends ArFSDAOAnonymous implements IArFSDAO {
 		driveKey: DriveKey,
 		owner: ArweaveAddress
 	): Promise<{ folders: ArFSPrivateFolder[]; files: ArFSPrivateFile[] } | null> {
+		const readKey = await this.driveKeyForReading(driveId, driveKey, owner);
 		return this.driveEntitiesViaDriveState<ArFSPrivateFolder, ArFSPrivateFile>({
 			driveId,
 			owner,
-			protection: { kind: 'private', driveKey: driveKey.keyData },
-			fromContents: (contents) => privateEntitiesFromContents(contents, driveKey),
+			protection: driveStateProtectionFor(readKey),
+			fromContents: (contents) => privateEntitiesFromContents(contents, readKey),
 			buildFromNodes: async (folderNodes, fileNodes) => {
 				const [folders, files] = await Promise.all([
 					this.buildPrivateFoldersFromNodes(folderNodes, driveKey, owner),

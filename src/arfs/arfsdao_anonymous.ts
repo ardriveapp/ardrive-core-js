@@ -11,7 +11,7 @@ import {
 	TxID
 } from '../types';
 import { ASCENDING_ORDER, buildQuery } from '../utils/query';
-import { DriveID, FolderID, FileID, AnyEntityID, ArweaveAddress, EID, ADDR } from '../types';
+import { DriveID, FolderID, FileID, AnyEntityID, ArweaveAddress, EID, ADDR, DriveKey, FileKey } from '../types';
 import {
 	buildDriveHistoryComposite,
 	buildSnapshotQuery,
@@ -36,6 +36,9 @@ import {
 	ArFSPublicFolder
 } from './arfs_entities';
 import { PrivateKeyData } from './private_key_data';
+import { RingDriveKey, checkDataKey, driveKeyForReading, driveKeyForWriting } from './drive_key_ring_resolver';
+import { CipherIVQueryResult } from '../types/cipher_iv_query_result';
+import { CIPHER_AES_256_CTR } from '../utils/crypto';
 import {
 	DEFAULT_APP_NAME,
 	DEFAULT_APP_VERSION,
@@ -146,6 +149,74 @@ export class ArFSDAOAnonymous extends ArFSDAOType {
 		protected gatewayApi = new GatewayAPI({ gatewayUrl: gatewayUrlForArweave(arweave) })
 	) {
 		super();
+	}
+
+	/**
+	 * The key every write to a private drive must use: the drive's newest, carrying the rest of its ring
+	 * (ArweaveFS.md, "Drive key versions"). A key already converted is checked again, against records at
+	 * most a minute old.
+	 *
+	 * @param owner The drive's owner, who published its `drive-key` records. Looked up when omitted.
+	 * @throws {DriveKeyOutdatedError} when the drive's password was changed and the key given is not its newest
+	 */
+	public async driveKeyForWriting(driveId: DriveID, driveKey: DriveKey, owner?: ArweaveAddress): Promise<DriveKey> {
+		// A key already converted is checked again: a ring opened with an earlier password is not whole,
+		// and a password changed since leaves any ring behind
+		return driveKeyForWriting({
+			gatewayApi: this.gatewayApi,
+			driveId: `${driveId}`,
+			owner: `${owner ?? (await this.getOwnerForDriveId(driveId))}`,
+			driveKey
+		});
+	}
+
+	/**
+	 * Before a private file's data is decrypted: AES256-CTR data must be tagged with the key its file key
+	 * came from, or a wrong key would give garbage (ArweaveFS.md, "Drive key versions"). Costs one read of
+	 * the drive's records per process.
+	 *
+	 * @throws {DataKeyMismatchError} or {DriveKeyNotHeldError} when the data names another key
+	 */
+	public async checkPrivateDataKey(
+		file: { driveId: DriveID; fileId: FileID; dataTxId: TransactionID; fileKey: FileKey },
+		driveKey: DriveKey,
+		dataTx: CipherIVQueryResult,
+		owner?: ArweaveAddress
+	): Promise<void> {
+		if (dataTx.cipher !== CIPHER_AES_256_CTR) return;
+		await checkDataKey({
+			gatewayApi: this.gatewayApi,
+			driveId: `${file.driveId}`,
+			owner: `${owner ?? (await this.getOwnerForDriveId(file.driveId))}`,
+			driveKey,
+			fileId: `${file.fileId}`,
+			fileKey: file.fileKey,
+			dataTxId: `${file.dataTxId}`,
+			cipher: dataTx.cipher,
+			dataKeyIdTag: dataTx.driveKeyId
+		});
+	}
+
+	/**
+	 * The key to read a drive's Drive State with: the ring the key given opens, so that an artifact and its
+	 * rows are opened with the key each names. Never refuses an earlier key. When the drive's records cannot
+	 * be read the key is returned as it was, which reads as before.
+	 */
+	public async driveKeyForReading(driveId: DriveID, driveKey: DriveKey, owner?: ArweaveAddress): Promise<DriveKey> {
+		if (driveKey instanceof RingDriveKey) {
+			return driveKey;
+		}
+		try {
+			return await driveKeyForReading({
+				gatewayApi: this.gatewayApi,
+				driveId: `${driveId}`,
+				owner: `${owner ?? (await this.getOwnerForDriveId(driveId))}`,
+				driveKey
+			});
+		} catch (e) {
+			console.error(`[drive-state] ${driveId}: could not read the drive's keys, using the key given: ${e}`);
+			return driveKey;
+		}
 	}
 
 	public async getOwnerForDriveId(driveId: DriveID): Promise<ArweaveAddress> {
