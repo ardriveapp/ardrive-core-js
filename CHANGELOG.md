@@ -7,6 +7,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [5.3.0] - 2026-12-10
+
+### Added
+
+- **Drive key versions.** ArDrive web lets an owner change a private drive's password. Entities
+  written after a change are under a new drive key, named by a `Drive-Key-Id` tag, and the drive's
+  keys are listed in `drive-key` records that the newest password opens. Core now reads and writes
+  those drives:
+    - Drive, folder and file metadata, downloads and Drive State each open with the key the entity
+      names. A file whose data is under an earlier key carries `dataKey`, which is honoured. A drive
+      whose password never changed costs nothing extra.
+    - `getPrivateDriveKey` with the new password returns a key that holds every version.
+    - Every private write to an existing drive converts the key given to the drive's newest, tags the
+      write with `Drive-Key-Id`, and keeps `dataKey` on renames, moves and hides. A drive with no
+      `drive-key` records writes exactly as before.
+- New errors, exported from both entry points:
+    - `DrivePasswordChangedError`: an old password on a changed drive.
+    - `DriveKeyOutdatedError`: a write with a key that is not the drive's newest. Nothing is posted.
+    - `DriveKeyRecordsUnreadError`: the gateway has not indexed the drive's key records yet. Nothing
+      is posted; try again later.
+    - `DriveKeyNotHeldError`: an entity is under a key the caller doesn't hold.
+    - `DataKeyMismatchError`: AES256-CTR data named under one key while the file key given came from
+      another. CTR has no authentication, so the download is refused before a byte is read.
+
+### Fixed
+
+- `movePrivateFile` looks up the drive owner by the file's id, not as a folder's.
+- Web build: `getOwnerAddress` accepts a public key given as a string.
+
 ## [5.2.0] - 2026-12-05
 
 ### Added

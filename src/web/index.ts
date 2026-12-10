@@ -55,6 +55,13 @@ export { ArFSDAOAnonymous } from '../arfs/arfsdao_anonymous';
 // Use arDriveFactory() which creates ArFSDAO internally with browser-compatible dependencies
 export { ArDriveAnonymous } from '../ardrive_anonymous';
 export { GatewayAPI } from '../utils/gateway_api';
+export {
+	DataKeyMismatchError,
+	DriveKeyNotHeldError,
+	DriveKeyOutdatedError,
+	DriveKeyRecordsUnreadError,
+	DrivePasswordChangedError
+} from '../arfs/drive_key_ring_resolver';
 // Note: ArDrive class is not exported directly - use arDriveFactory() instead
 // ArDrive requires Node.js-specific WalletDAO, so we provide a factory that uses browser-compatible dependencies
 // Export web-specific factories
