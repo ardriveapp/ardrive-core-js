@@ -32,6 +32,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `parseEntityJson`, `MetadataNotJsonError` and `assertDriveCipher`, and the `EntityDecryptionError` and
   `EntityUnreadableError` exports from the Node entry point.
 
+### Fixed
+
+- **A failed download no longer leaves unverified plaintext on disk.** A private file is written to a
+  temporary file beside its target and moved into place only after its GCM tag verifies. Before, a file
+  that failed the check stayed on disk, almost whole. On a failure, or Ctrl+C, the temporary file is
+  removed and a file already at the target is left as it was. This applies to public downloads too.
+- `ArFSPublicFileToDownload.write()` now resolves when the file is written, and rejects when the download
+  fails. It used to resolve before writing finished, and a failure went unhandled.
+
 ## [5.3.0] - 2026-12-10
 
 ### Added

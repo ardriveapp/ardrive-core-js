@@ -1,4 +1,5 @@
-import { createWriteStream, mkdirSync, readdirSync, readFileSync, Stats, statSync } from 'fs';
+import { randomBytes } from 'crypto';
+import { createWriteStream, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, Stats, statSync } from 'fs';
 import { basename, dirname, join as joinPath, relative as relativePath, resolve as resolveAbsolutePath } from 'path';
 import { Duplex, pipeline, Readable } from 'stream';
 import { promisify } from 'util';
@@ -380,6 +381,40 @@ export class ArFSFolderToUpload extends ArFSBaseEntityToUpload {
 	}
 }
 
+/** Downloads being written, by their temporary path: removed if the process is interrupted. */
+const downloadsInProgress = new Set<string>();
+
+function removeDownloadsInProgress(): void {
+	for (const tempPath of downloadsInProgress) {
+		try {
+			rmSync(tempPath, { force: true });
+		} catch {
+			// Best effort: the process is going away
+		}
+	}
+	downloadsInProgress.clear();
+	process.removeListener('SIGINT', removeDownloadsInProgress);
+	// A SIGINT listener replaces Node's default exit. Keep that exit, unless the application handles
+	// SIGINT itself and so decides.
+	if (process.listenerCount('SIGINT') === 0) {
+		process.exit(130);
+	}
+}
+
+function trackDownload(tempPath: string): void {
+	if (downloadsInProgress.size === 0) {
+		process.on('SIGINT', removeDownloadsInProgress);
+	}
+	downloadsInProgress.add(tempPath);
+}
+
+function untrackDownload(tempPath: string): void {
+	downloadsInProgress.delete(tempPath);
+	if (downloadsInProgress.size === 0) {
+		process.removeListener('SIGINT', removeDownloadsInProgress);
+	}
+}
+
 export abstract class ArFSFileToDownload {
 	constructor(
 		readonly fileEntity: ArFSPublicFile | ArFSPrivateFile,
@@ -388,6 +423,33 @@ export abstract class ArFSFileToDownload {
 	) {}
 
 	abstract write(): Promise<void>;
+
+	/**
+	 * Writes the streams' output to a temporary file beside [localFilePath], and moves it there only once
+	 * every stream has finished: for private GCM data, once the authentication tag has verified. On any
+	 * failure, or an interrupt, the temporary file is removed, and a file already at [localFilePath] is
+	 * left as it was. Unverified plaintext never stays on disk.
+	 */
+	protected async writeAtomically(transform?: Duplex): Promise<void> {
+		const tempPath = joinPath(
+			dirname(this.localFilePath),
+			`.${basename(this.localFilePath)}.${randomBytes(6).toString('hex')}.download`
+		);
+		trackDownload(tempPath);
+		try {
+			const writeStream = createWriteStream(tempPath, { flags: 'wx' }); // TODO: wrap 'fs' in a browser-safe class
+			await (transform
+				? pipelinePromise(this.dataStream, transform, writeStream)
+				: pipelinePromise(this.dataStream, writeStream));
+			renameSync(tempPath, this.localFilePath);
+		} catch (error) {
+			rmSync(tempPath, { force: true });
+			throw error;
+		} finally {
+			untrackDownload(tempPath);
+			this.setLastModifiedDate();
+		}
+	}
 
 	// FIXME: make it compatible with Windows
 	protected setLastModifiedDate = (): void => {
@@ -404,9 +466,7 @@ export class ArFSPublicFileToDownload extends ArFSFileToDownload {
 	}
 
 	async write(): Promise<void> {
-		const writeStream = createWriteStream(this.localFilePath); // TODO: wrap 'fs' in a browser-safe class
-		const writePromise = pipelinePromise(this.dataStream, writeStream);
-		writePromise.finally(this.setLastModifiedDate);
+		return this.writeAtomically();
 	}
 }
 
@@ -421,9 +481,7 @@ export class ArFSPrivateFileToDownload extends ArFSFileToDownload {
 	}
 
 	async write(): Promise<void> {
-		const writeStream = createWriteStream(this.localFilePath); // TODO: wrap 'fs' in a browser-safe class
-		const writePromise = pipelinePromise(this.dataStream, this.decryptingStream, writeStream);
-		return writePromise.finally(this.setLastModifiedDate);
+		return this.writeAtomically(this.decryptingStream);
 	}
 }
 
