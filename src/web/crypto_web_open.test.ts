@@ -49,7 +49,8 @@ describe('openDriveWithSignerPassword', () => {
 
 		expect(opened).to.not.equal(undefined);
 		expect(wallet.prompts).to.equal(1);
-	});
+		// Argon2id runs here (64 MiB, in JavaScript): past mocha's 5 s default on a slower machine
+	}).timeout(60_000);
 
 	describe('deriveDriveKeyWithSigner', () => {
 		const password = 'correct horse battery staple';

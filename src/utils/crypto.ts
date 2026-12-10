@@ -31,17 +31,13 @@ export const CIPHER_AES_256_CTR = 'AES256-CTR';
  * 32-bit counter length). Node's `aes-256-ctr` takes the full 16-byte initial counter and
  * increments the whole block big-endian; because the low 32 bits never carry into the nonce
  * prefix until 2^32 blocks (= 64 GiB, far above the 2 GiB upload cap), the two constructions
- * are byte-identical. A 16-byte `Cipher-IV` (e.g. a buffer-path CTR nonce) is used verbatim.
+ * are byte-identical.
  *
- * Any OTHER `Cipher-IV` length is rejected. CTR is unauthenticated, so a malformed IV would
- * otherwise be silently zero-padded/truncated to 16 bytes and produce corrupted plaintext with
- * no error at all — better to surface the bad on-chain tag loudly.
+ * Any other `Cipher-IV` length is refused, 16 bytes included (ArweaveFS.md, "Counters", defines only a
+ * 12-byte IV and a 32-bit counter). A 16-byte IV would be taken as the whole counter block, which lets
+ * GCM data relabelled as CTR decrypt without its tag ever being checked. No client writes one.
  */
 export function aesCtrInitialCounterFromIv(iv: Buffer): Buffer {
-	if (iv.length === 16) {
-		// Buffer-path CTR nonce: the 16-byte Cipher-IV IS the initial counter block.
-		return iv;
-	}
 	if (iv.length === 12) {
 		// ardrive-web streaming CTR: 12-byte nonce -> initial counter `nonce || 0x00000000`.
 		// Byte-identical to the historical construction (Math.min(12, 16) === 12); interop-critical.
@@ -49,7 +45,19 @@ export function aesCtrInitialCounterFromIv(iv: Buffer): Buffer {
 		iv.copy(counter, 0, 0, 12);
 		return counter;
 	}
-	throw new RangeError(`AES-256-CTR Cipher-IV must be 12 or 16 bytes, got ${iv.length}`);
+	throw new RangeError(`AES-256-CTR Cipher-IV must be 12 bytes, got ${iv.length}`);
+}
+
+/**
+ * Decrypted metadata as the JSON object it must be. Throws a SyntaxError for anything else, so that a key
+ * which decrypts AES256-CTR metadata to garbage counts as a key that didn't open it.
+ */
+export function parseEntityJson<T = Record<string, unknown>>(decrypted: Buffer | Uint8Array): T {
+	const parsed: unknown = JSON.parse(Buffer.from(decrypted).toString('utf8'));
+	if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+		throw new SyntaxError('the decrypted metadata is not a JSON object');
+	}
+	return parsed as T;
 }
 
 /**
@@ -63,7 +71,8 @@ function decryptEntityBuffer(
 	keyData: Buffer,
 	data: Buffer,
 	cipher: string,
-	entityLabel: string
+	entityLabel: string,
+	allowCtr: boolean
 ): Buffer {
 	// Absent/empty Cipher tag is legacy AES256-GCM (the public wrappers default the param to
 	// CIPHER_AES_256_GCM; an empty on-chain value is likewise treated as absent). Dispatch ONLY the
@@ -72,6 +81,11 @@ function decryptEntityBuffer(
 	// contradict the documented "unknown cipher throws EntityDecryptionError" behavior.
 	const resolvedCipher = cipher || CIPHER_AES_256_GCM;
 	if (resolvedCipher !== CIPHER_AES_256_CTR && resolvedCipher !== CIPHER_AES_256_GCM) {
+		throw new EntityDecryptionError(resolvedCipher, entityLabel);
+	}
+	// The Cipher tag is not authenticated: where only GCM was ever written, a CTR tag is refused rather
+	// than letting it switch the authentication check off.
+	if (resolvedCipher === CIPHER_AES_256_CTR && !allowCtr) {
 		throw new EntityDecryptionError(resolvedCipher, entityLabel);
 	}
 	try {
@@ -288,28 +302,33 @@ export async function getFileAndEncrypt(fileKey: FileKey, filePath: string): Pro
 	return encryptedFile;
 }
 
-// ArFS Drive decryption. Reads the on-chain `Cipher` (AES256-GCM default, AES256-CTR for
-// streamed data) and throws {@link EntityDecryptionError} on a genuine failure.
+/**
+ * Decrypts data under a drive key: drive entities, and the drive signature. AES256-GCM only: no client has
+ * written either with CTR, and accepting a CTR tag here let a gateway switch off the check that tells a
+ * right password from a wrong one. Throws {@link EntityDecryptionError} for a CTR tag or a failed tag.
+ */
 export async function driveDecrypt(
 	cipherIV: string,
 	driveKey: DriveKey,
 	data: Buffer,
 	cipher: string = CIPHER_AES_256_GCM
 ): Promise<Buffer> {
-	return decryptEntityBuffer(cipherIV, driveKey.keyData, data, cipher, 'drive');
+	return decryptEntityBuffer(cipherIV, driveKey.keyData, data, cipher, 'drive', false);
 }
 
-// ArFS File/Folder metadata decryption. Reads the on-chain `Cipher` (AES256-GCM default,
-// AES256-CTR for streamed data). A genuine failure now throws {@link EntityDecryptionError}
-// instead of silently returning a `Buffer.from('Error')` sentinel that downstream JSON.parse()
-// would choke on — which caused undecryptable files to vanish from drive listings.
+/**
+ * Decrypts data under a file key, or folder metadata under a drive key. AES256-GCM, or AES256-CTR with a
+ * 12-byte IV, which ArDrive web 2.15 to 2.19 wrote for some file and folder metadata in 2023 and writes
+ * for large file data. CTR has no authentication tag: a wrong key gives garbage, so metadata callers
+ * check the result with {@link parseEntityJson}. Throws {@link EntityDecryptionError} on a failure.
+ */
 export async function fileDecrypt(
 	cipherIV: string,
 	fileKey: FileKey,
 	data: Buffer,
 	cipher: string = CIPHER_AES_256_GCM
 ): Promise<Buffer> {
-	return decryptEntityBuffer(cipherIV, fileKey.keyData, data, cipher, 'file');
+	return decryptEntityBuffer(cipherIV, fileKey.keyData, data, cipher, 'file', true);
 }
 
 // gets hash of a file using SHA512

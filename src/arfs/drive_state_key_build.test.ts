@@ -1,4 +1,5 @@
 import { expect } from 'chai';
+import { createCipheriv, randomBytes } from 'crypto';
 import { restore, stub } from 'sinon';
 import { fakeArweave } from '../../tests/stubs';
 import { privateEntitiesFromContents } from '../drive_state/drive_state_entities';
@@ -222,6 +223,50 @@ describe('building a private drive state with key versions', () => {
 		}
 		expect(error).to.be.instanceOf(DriveStateBuildRefused);
 		expect((error as DriveStateBuildRefused).reason).to.equal('skipped-entities');
+	});
+
+	// ArDrive web 2.15 to 2.19 wrote some folder metadata with AES256-CTR (a 12-byte IV, no tag), always
+	// under the original key. A key opens it only if it decrypts to a JSON object, so the newest key's
+	// garbage doesn't count, and folders are not held to the drive entity's GCM-only rule.
+	it('a legacy AES256-CTR folder under the original key builds with the newest key', async () => {
+		const iv = randomBytes(12);
+		const c = createCipheriv('aes-256-ctr', Buffer.from(k0.bytes), Buffer.concat([iv, Buffer.alloc(4)]));
+		const folder = nodes.others[0];
+		bodies.set(folder.id, Buffer.concat([c.update(Buffer.from(JSON.stringify({ name: 'root' }))), c.final()]));
+		folder.tags = folder.tags.map((t) =>
+			t.name === 'Cipher'
+				? { name: 'Cipher', value: 'AES256-CTR' }
+				: t.name === 'Cipher-IV'
+					? { name: 'Cipher-IV', value: iv.toString('base64') }
+					: t
+		);
+		const built = await build(k1);
+		expect(built.tags.find((t) => t.name === 'Drive-Key-Id')?.value).to.equal(k1Id);
+	});
+
+	// A Drive-Key-Id a gateway added to legacy CTR metadata names a key that doesn't open it. Publishing
+	// would record the wrong key for the row, so the build is refused rather than written.
+	it('a legacy AES256-CTR folder with a gateway-added Drive-Key-Id is not published', async () => {
+		const iv = randomBytes(12);
+		const c = createCipheriv('aes-256-ctr', Buffer.from(k0.bytes), Buffer.concat([iv, Buffer.alloc(4)]));
+		const folder = nodes.others[0];
+		bodies.set(folder.id, Buffer.concat([c.update(Buffer.from(JSON.stringify({ name: 'root' }))), c.final()]));
+		folder.tags = folder.tags
+			.map((t) =>
+				t.name === 'Cipher'
+					? { name: 'Cipher', value: 'AES256-CTR' }
+					: t.name === 'Cipher-IV'
+						? { name: 'Cipher-IV', value: iv.toString('base64') }
+						: t
+			)
+			.concat([{ name: 'Drive-Key-Id', value: k1Id }]);
+		let error: unknown;
+		try {
+			await build(k1);
+		} catch (e) {
+			error = e;
+		}
+		expect(error).to.be.instanceOf(DriveStateBuildRefused);
 	});
 
 	it('a drive with no key records publishes untagged, as before', async () => {

@@ -7,6 +7,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- **The `Cipher` tag can no longer switch off a private entity's authentication.** The tag comes from the
+  gateway and nothing authenticates it. A drive entity tagged `AES256-CTR` used to be decrypted without its
+  GCM tag being checked, so a gateway could make the drive password check accept a wrong password. The
+  rules now follow ArweaveFS.md, "Ciphers":
+    - Drive entities and drive signatures are AES256-GCM only (`driveDecrypt`). No client has written
+      either with CTR.
+    - File and folder metadata may be AES256-GCM, or AES256-CTR with a 12-byte IV, which ArDrive web 2.15
+      to 2.19 wrote in 2023. A key opens CTR metadata only if it decrypts to a JSON object, and every key
+      on the drive's ring is tried.
+    - CTR metadata that no key opens throws the new `EntityUnreadableError`, a subclass of
+      `EntityDecryptionError` that listings skip and report. It is never `DriveKeyNotHeldError`, whatever
+      its `Drive-Key-Id` says, so a relabelled entity can't make a drive look changed.
+    - An AES256-CTR `Cipher-IV` must be 12 bytes. A 16-byte one, which no client writes, is refused.
+
+### Added
+
+- `parseEntityJson`, and the `EntityDecryptionError` and `EntityUnreadableError` exports from the Node entry
+  point.
+
 ## [5.3.0] - 2026-12-10
 
 ### Added

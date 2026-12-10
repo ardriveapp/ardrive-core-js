@@ -7,9 +7,10 @@ import {
 	EntityID,
 	GQLNodeInterface,
 	GQLTagInterface,
-	DriveKey
+	DriveKey,
+	EntityMetaDataTransactionData
 } from '../../types';
-import { fileDecrypt } from '../../utils/crypto';
+import { fileDecrypt, parseEntityJson } from '../../utils/crypto';
 import { BufferToString } from '../../utils/common_browser';
 
 import { ArFSPublicFolder, ArFSPrivateFolder } from '../arfs_entities';
@@ -184,19 +185,21 @@ export class ArFSPrivateFolderBuilder extends ArFSFolderBuilder<ArFSPrivateFolde
 
 			const cipherIV = this.cipherIV;
 			const cipher = this.cipher;
-			const { result: decryptedFolderBuffer } = await openWithDriveKey({
+			const { result: decryptedFolderJSON } = await openWithDriveKey({
 				gatewayApi: this.gatewayApi,
 				driveId: `${this.driveId}`,
 				owner: this.txOwner ?? (this.owner ? `${this.owner}` : undefined),
 				driveKey: this.driveKey,
 				hint: this.driveKeyIdTag,
-				attempt: (key) => fileDecrypt(cipherIV, key, dataBuffer, cipher)
+				cipher,
+				entity: 'folder',
+				// A JSON object or the key didn't open it: CTR folder metadata has no tag to say so
+				attempt: async (key) =>
+					parseEntityJson<EntityMetaDataTransactionData>(await fileDecrypt(cipherIV, key, dataBuffer, cipher))
 			});
-			const decryptedFolderString: string = BufferToString(decryptedFolderBuffer);
-			const decryptedFolderJSON = await JSON.parse(decryptedFolderString);
 
 			// Get the folder name
-			this.name = decryptedFolderJSON.name;
+			this.name = decryptedFolderJSON.name as string;
 			if (!this.name) {
 				throw new Error('Invalid private folder state: name not found!');
 			}

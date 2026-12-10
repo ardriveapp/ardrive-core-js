@@ -2,6 +2,7 @@ import { buildQuery } from '../utils/query';
 import { parse as uuidParse } from 'uuid';
 import { JWKWallet } from '../jwk_wallet';
 import { CIPHER_AES_256_CTR, deriveFileKey, generateWalletSignatureV2 } from '../utils/crypto';
+import { EntityUnreadableError } from '../types/exceptions';
 import { DRIVE_KEY_ARGON2ID_V1, stretchDrivePassword } from '../utils/drive_key_argon2id';
 import { DriveStateProtection } from '../drive_state/drive_state_envelope';
 import { GatewayAPI } from '../utils/gateway_api';
@@ -325,6 +326,16 @@ function revisionOrderOf(node: GQLNodeInterface): RevisionOrderFields {
  * password never changed costs nothing more than before: the key given is tried first, and the drive's
  * records are only read when an entity names another key or the one given doesn't open it.
  *
+ * `attempt` must throw for a key that doesn't open the entity. For metadata, that means checking the
+ * result is a JSON object ({@link parseEntityJson}): an AES256-CTR entity has no authentication tag, and
+ * any key decrypts it to something.
+ *
+ * An AES256-CTR entity that no key opens is unreadable ({@link EntityUnreadableError}), never
+ * {@link DriveKeyNotHeldError}, whatever its `Drive-Key-Id` hint says: every CTR metadata entity predates
+ * drive key versions and so is under the original key, which every ring holds. Its `Cipher` and hint tags
+ * come from the gateway, unauthenticated, and must not make a reader treat a drive as changed.
+ *
+ * @throws {EntityUnreadableError} when the entity is AES256-CTR and no key opens it
  * @throws {DriveKeyNotHeldError} when the entity names a key the ring lacks and no key opens it
  * @throws what `attempt` threw for the last key otherwise
  */
@@ -334,10 +345,16 @@ export async function openWithDriveKey<T>(params: {
 	owner?: string;
 	driveKey: DriveKey;
 	hint?: string;
+	/** The entity's `Cipher` tag. */
+	cipher?: string;
+	/** What the entity is, for the error: `drive`, `folder` or `file`. */
+	entity?: string;
 	attempt: (key: DriveKey, version: DriveKeyVersion | undefined) => Promise<T>;
 }): Promise<{ result: T; version?: DriveKeyVersion }> {
 	const { driveKey, attempt } = params;
 	const hint = params.hint?.toLowerCase();
+	const ctr = params.cipher === CIPHER_AES_256_CTR;
+	const unopened = (cause: unknown) => (ctr ? new EntityUnreadableError(params.entity, cause) : cause);
 
 	let firstError: unknown;
 	if (!hint && !(driveKey instanceof RingDriveKey)) {
@@ -348,8 +365,12 @@ export async function openWithDriveKey<T>(params: {
 		}
 	}
 	if (!params.owner && !(driveKey instanceof RingDriveKey)) {
-		if (firstError !== undefined) throw firstError;
-		return { result: await attempt(driveKey, undefined) };
+		if (firstError !== undefined) throw unopened(firstError);
+		try {
+			return { result: await attempt(driveKey, undefined) };
+		} catch (e) {
+			throw unopened(e);
+		}
 	}
 
 	const { ring } = await resolveDriveKeyRing({
@@ -373,6 +394,9 @@ export async function openWithDriveKey<T>(params: {
 		} catch (e) {
 			lastError = e;
 		}
+	}
+	if (ctr) {
+		throw unopened(lastError);
 	}
 	if (hint && !ring.byId(hint)) {
 		throw new DriveKeyNotHeldError(params.driveId, hint);

@@ -91,7 +91,8 @@ import {
 	deriveDriveKey,
 	deriveFileKey,
 	driveDecrypt,
-	fileDecrypt
+	fileDecrypt,
+	parseEntityJson
 } from '../utils/crypto';
 import {
 	DEFAULT_APP_NAME,
@@ -3196,25 +3197,38 @@ export class ArFSDAO extends ArFSDAOAnonymous implements IArFSDAO {
 				if (!cipherIV) {
 					throw new Error(`${node.id} has no Cipher-IV`);
 				}
-				const isFile = tag('Entity-Type') === 'file';
+				const entityType = tag('Entity-Type');
 				const hint = tag(DRIVE_KEY_ID_TAG)?.toLowerCase();
-				// Each entity opens with the key it names; a drive whose password never changed only has one
+				// Each entity opens with the key it names; a drive whose password never changed only has one.
+				// Drive entities are GCM only; folder and file metadata may be legacy CTR, so a key opens one
+				// only if it decrypts to a JSON object.
 				const { result, version } = await openWithDriveKey({
 					gatewayApi: this.gatewayApi,
 					driveId: `${driveId}`,
 					owner: `${owner}`,
 					driveKey: writeKey,
 					hint,
+					cipher,
+					entity: entityType,
 					attempt: async (key) =>
-						isFile
-							? fileDecrypt(cipherIV, await deriveFileKey(tag('File-Id') ?? '', key), data, cipher)
-							: driveDecrypt(cipherIV, key, data, cipher)
+						parseEntityJson(
+							entityType === 'file'
+								? await fileDecrypt(
+										cipherIV,
+										await deriveFileKey(tag('File-Id') ?? '', key),
+										data,
+										cipher
+									)
+								: entityType === 'folder'
+									? await fileDecrypt(cipherIV, key, data, cipher)
+									: await driveDecrypt(cipherIV, key, data, cipher)
+						)
 				});
 				// The row records the tag, so a row opened by a key its tag doesn't name would be read with the wrong one
 				if (version?.tagValue !== (hint === 'original' ? undefined : hint)) {
 					throw new Error(`${node.id} is under drive key ${version?.id}, not the one its tag names`);
 				}
-				return JSON.parse(result.toString('utf8'));
+				return result;
 			})
 		});
 	}
