@@ -30,6 +30,13 @@ export * from './arfs/arfs_builders/arfs_file_builders';
 export * from './arfs/arfs_builders/arfs_folder_builders';
 export * from './arfs/private_key_data';
 export * from './arfs/drive_key_candidates';
+export {
+	DataKeyMismatchError,
+	DriveKeyNotHeldError,
+	DriveKeyOutdatedError,
+	DriveKeyRecordsUnreadError,
+	DrivePasswordChangedError
+} from './arfs/drive_key_ring_resolver';
 
 // Community
 export * from './community/ardrive_community_oracle';
