@@ -67,6 +67,17 @@ const rateLimitStatus = 429;
 // Total wait time:
 // 127,500ms / 2 minutes and 7.5 seconds
 
+/** A transaction's data came back larger than the bound asked for. Only this proves a body is too big. */
+export class TxDataTooLargeError extends Error {
+	constructor(
+		readonly txId: string,
+		readonly maxBytes: number
+	) {
+		super(`the data of ${txId} is larger than ${maxBytes} bytes`);
+		this.name = 'TxDataTooLargeError';
+	}
+}
+
 export class GatewayAPI {
 	private gatewayUrl: URL;
 	private maxRetriesPerRequest: number;
@@ -264,6 +275,10 @@ export class GatewayAPI {
 					validateStatus: undefined
 				});
 				if (response.status === 200) {
+					// The browser's XHR adapter doesn't enforce maxContentLength: check what came back
+					if (response.data.byteLength > maxBytes) {
+						throw new TxDataTooLargeError(`${txId}`, maxBytes);
+					}
 					return Buffer.from(response.data);
 				}
 				lastError = new Error(`status ${response.status}`);
@@ -272,10 +287,10 @@ export class GatewayAPI {
 					break;
 				}
 			} catch (err) {
-				lastError = err;
-				if (`${err}`.includes('maxContentLength')) {
-					break;
+				if (err instanceof TxDataTooLargeError || `${err}`.includes('maxContentLength')) {
+					throw err instanceof TxDataTooLargeError ? err : new TxDataTooLargeError(`${txId}`, maxBytes);
 				}
+				lastError = err;
 			}
 			if (attempt + 1 < attempts) {
 				await new Promise((res) => setTimeout(res, Math.pow(2, attempt) * this.initialErrorDelayMS));

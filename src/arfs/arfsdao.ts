@@ -392,8 +392,11 @@ export class ArFSDAO extends ArFSDAOAnonymous implements IArFSDAO {
 		driveId,
 		rewardSettings,
 		parentFolderId,
-		folderData
+		folderData,
+		owner
 	}: ArFSPrivateCreateFolderParams): Promise<ArFSCreateFolderResult> {
+		// Encrypted already: refused unless with the drive's newest key, which a direct caller may not hold
+		await this.assertWritingKey(driveId, folderData.driveKey, owner);
 		const folderId = EID(v4());
 		const { id, dataCaches, fastFinalityIndexes } = await this.uploadMetaData(
 			new ArFSPrivateFolderMetaDataPrototype(driveId, folderId, folderData, parentFolderId),
@@ -2394,7 +2397,7 @@ export class ArFSDAO extends ArFSDAOAnonymous implements IArFSDAO {
 			this.gatewayApi,
 			`${driveId}`,
 			`${owner}`,
-			this.ignoredDriveKeyRecords
+			this.ignoredRecordsSnapshot()
 		);
 		const ringKey = await openDriveKeyRecordsWithPassword({ password, wallet, driveId: `${driveId}`, records });
 		if (ringKey) {

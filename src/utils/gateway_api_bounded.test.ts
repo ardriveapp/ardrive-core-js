@@ -1,6 +1,6 @@
 import { expect } from 'chai';
 import { createServer, Server } from 'http';
-import { GatewayAPI } from './gateway_api';
+import { GatewayAPI, TxDataTooLargeError } from './gateway_api';
 import { TxID } from '../types';
 
 describe('GatewayAPI.getTxDataBounded', () => {
@@ -40,13 +40,14 @@ describe('GatewayAPI.getTxDataBounded', () => {
 	});
 
 	it('refuses a body past the bound, without retrying', async () => {
-		let error = '';
+		let error: unknown;
 		try {
 			await gateway.getTxDataBounded(TX('b'), 1024);
 		} catch (e) {
-			error = `${e}`;
+			error = e;
 		}
-		expect(error).to.match(/maxContentLength/);
+		// Typed, so a caller can tell a body proved too big from a read that failed
+		expect(error).to.be.instanceOf(TxDataTooLargeError);
 		expect(hits['b'.repeat(43)]).to.equal(1);
 	});
 

@@ -151,8 +151,11 @@ export abstract class ArFSDAOAuthenticatedBase extends ArFSDAOAnonymous {
 		driveId,
 		rewardSettings,
 		parentFolderId,
-		folderData
+		folderData,
+		owner
 	}: ArFSPrivateCreateFolderParams): Promise<ArFSCreateFolderResult> {
+		// Encrypted already: refused unless with the drive's newest key, which a direct caller may not hold
+		await this.assertWritingKey(driveId, folderData.driveKey, owner);
 		const { folderId, prototype } = await this.preparePrivateFolderMetadata({
 			driveId,
 			parentFolderId,

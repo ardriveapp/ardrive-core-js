@@ -257,7 +257,8 @@ export class ArDriveWeb extends ArDriveAnonymous {
 		driveKey,
 		customMetaDataJson
 	}: CreatePrivateFolderParams): Promise<CreatePrivateFolderResult> {
-		driveKey = await this.arFsDao.driveKeyForWriting(EID(driveId), driveKey, await this.getOwnerAddress());
+		const owner = await this.getOwnerAddress();
+		driveKey = await this.arFsDao.driveKeyForWriting(EID(driveId), driveKey, owner);
 
 		// Build encrypted folder metadata
 		const folderData = await ArFSPrivateFolderTransactionData.from(
@@ -271,7 +272,8 @@ export class ArDriveWeb extends ArDriveAnonymous {
 			driveId: EID(driveId),
 			parentFolderId: EID(parentFolderId),
 			folderData,
-			rewardSettings: undefined // Turbo upload (no V2 tx)
+			rewardSettings: undefined, // Turbo upload (no V2 tx)
+			owner
 		});
 
 		return {
@@ -660,7 +662,8 @@ export class ArDriveWeb extends ArDriveAnonymous {
 	/**
 	 * Leaves the named `drive-key` records out, for this instance only, as if their drives didn't have them.
 	 * A drive with a record no password opens (junk, or another password's change) is otherwise read-only.
-	 * Pass the ids from `DriveKeyOutdatedError.unopenedTxIds` or `DrivePasswordChangedError.unopenedTxIds`,
+	 * Pass the ids from `DriveKeyOutdatedError.unopenedTxIds` or `DrivePasswordChangedError.unopenedTxIds`, or, from
+	 * this web build's `getPrivateDriveKey`, `DriveKeyVersionsUnsupportedError.recordTxIds`,
 	 * and only on the user's word: ignoring a real password change writes past it (ArweaveFS.md, "Two
 	 * changes at once").
 	 */

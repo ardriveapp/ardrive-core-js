@@ -50,9 +50,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     - one with no owner, or another owner, or for another drive;
     - one without `Cipher: AES256-GCM`, or with an IV that is not 12 bytes;
     - one with the `original` or nil key id, or a key id that is not a v4 uuid;
-    - one over 1 MiB both as posted and as served.
-  Record bodies are read with a 1 MiB bound. A record the user ignores is left out before its body is read,
-  so one whose body can't be read can still be ignored.
+    - one over 1 MiB both as posted and as served. Only a body that proves too big counts: a 404 or a
+      timeout is a failed read, reported as one.
+  Record bodies are read with a 1 MiB bound, checked on the returned body too, since the browser's
+  transport doesn't enforce it. A record the user ignores is left out before its body is read, on every
+  path including the check before a CTR download, so one whose body can't be read can still be ignored.
+- The DAOs' `createPrivateFolder` refuses folder metadata encrypted with a key other than the drive's newest
+  (`DriveKeyOutdatedError`), as the other DAO writes already did. Before, only `ArDrive` checked.
 - The web build's `getPrivateDriveKey` called both passwords of a drive whose password was changed wrong.
   It now throws `DriveKeyVersionsUnsupportedError` for a drive with `drive-key` records.
 
@@ -60,6 +64,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `clearDriveKeyRingCache` and `DriveKeyVersionsUnsupportedError`, exported from both entry points.
 - `buildQuery({ withDataSize })` asks for each transaction's declared data size.
+- `TxDataTooLargeError`, thrown by `GatewayAPI.getTxDataBounded` for a body over its bound, and
+  `assertWritingKey` on the DAOs.
 
 ## [5.3.0] - 2026-12-10
 

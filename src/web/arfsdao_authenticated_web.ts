@@ -251,7 +251,7 @@ export class ArFSDAOAuthenticatedWeb extends ArFSDAOAuthenticatedBase {
 			this.gatewayApi,
 			`${driveId}`,
 			`${owner}`,
-			this.ignoredDriveKeyRecords
+			this.ignoredRecordsSnapshot()
 		);
 		if (records.length > 0) {
 			throw new DriveKeyVersionsUnsupportedError(

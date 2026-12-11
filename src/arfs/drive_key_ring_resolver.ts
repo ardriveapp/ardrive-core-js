@@ -5,7 +5,7 @@ import { CIPHER_AES_256_CTR, CIPHER_AES_256_GCM, MetadataNotJsonError, deriveFil
 import { EntityUnreadableError } from '../types/exceptions';
 import { DRIVE_KEY_ARGON2ID_V1, stretchDrivePassword } from '../utils/drive_key_argon2id';
 import { DriveStateProtection, decodeCipherIV } from '../drive_state/drive_state_envelope';
-import { GatewayAPI } from '../utils/gateway_api';
+import { GatewayAPI, TxDataTooLargeError } from '../utils/gateway_api';
 import { DriveKey, FileKey, GQLNodeInterface, TxID } from '../types';
 import { RevisionOrderFields, isSameBlockLaterRevision } from '../utils/revision_order';
 import { VersionedDriveKey, getDriveKeyDerivation, getDriveSignatureType } from '../types/entity_key';
@@ -223,9 +223,9 @@ export async function fetchDriveKeyRecords(
 		try {
 			data = await gatewayApi.getTxDataBounded(TxID(node.id), MAX_RECORD_BYTES);
 		} catch (error) {
-			// Junk only when it is that big as posted too. A gateway that claims a record is huge can't make it
-			// vanish this way, and one that sends a body bigger than was posted is a read that failed.
-			if (Number(node.data?.size ?? 0) > MAX_RECORD_BYTES) continue;
+			// Junk only when the body proved too big and it is that big as posted too. A gateway that claims a
+			// record is huge can't make it vanish, nor can a 404 or a timeout: those are reads that failed.
+			if (error instanceof TxDataTooLargeError && Number(node.data?.size ?? 0) > MAX_RECORD_BYTES) continue;
 			throw error;
 		}
 		records.push({ txId: node.id, keyId: formed.keyId, iv: formed.iv, data: new Uint8Array(data) });
@@ -285,6 +285,7 @@ export function resolveDriveKeyRing(params: {
 	driveId: string;
 	owner: string;
 	driveKey: DriveKey;
+	ignoredRecords?: IgnoredDriveKeyRecords;
 }): Promise<ResolvedDriveKeyRing> {
 	const { driveKey } = params;
 	if (driveKey instanceof RingDriveKey) {
@@ -310,6 +311,8 @@ function resolveFromRecords(
 	maxAgeMs = Infinity
 ): Promise<ResolvedDriveKeyRing> {
 	const { driveKey } = params;
+	// One copy of the ignored records for the cache key, the fetch and the filter, whatever changes meanwhile
+	params = { ...params, ignoredRecords: new Set(params.ignoredRecords ?? NO_IGNORED) };
 	const id = resolvedId(params);
 	const held = resolved.get(id);
 	if (held && Date.now() - held.at <= maxAgeMs) return held.ring;
@@ -335,6 +338,7 @@ export async function driveKeyForReading(params: {
 	driveId: string;
 	owner: string;
 	driveKey: DriveKey;
+	ignoredRecords?: IgnoredDriveKeyRecords;
 }): Promise<RingDriveKey> {
 	const { driveKey } = params;
 	if (driveKey instanceof RingDriveKey) return driveKey;
@@ -661,6 +665,7 @@ export async function checkDataKey(params: {
 	dataTxId: string;
 	cipher?: string;
 	dataKeyIdTag?: string;
+	ignoredRecords?: IgnoredDriveKeyRecords;
 }): Promise<void> {
 	const { fileId, fileKey, dataKeyIdTag } = params;
 	if (params.cipher !== CIPHER_AES_256_CTR) return;
@@ -682,7 +687,12 @@ export async function checkDataKey(params: {
 		// Records read before the gateway indexed them all give a ring without the key: read them again
 		// before refusing. The read stands only if it holds every key already known under the same id: a
 		// gateway that shows fewer records would call the newest key the original.
-		const records = await fetchDriveKeyRecords(params.gatewayApi, params.driveId, params.owner);
+		const records = await fetchDriveKeyRecords(
+			params.gatewayApi,
+			params.driveId,
+			params.owner,
+			params.ignoredRecords
+		);
 		const refreshed = ringFromRecords(params.driveId, params.driveKey.keyData, records);
 		// Kept out of the cache unless it stands, so a later check doesn't take its labels either
 		if (known.hasVersions && !holdsAll(refreshed.ring, known)) throw e;

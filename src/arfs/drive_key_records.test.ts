@@ -6,12 +6,14 @@ import { inspect } from 'util';
 import { v4 as uuidv4 } from 'uuid';
 import { fakeArweave } from '../../tests/stubs';
 import { JWKWallet } from '../jwk_wallet';
-import { ADDR, DriveSignatureType, EID, GQLNodeInterface, GQLTransactionsResultInterface } from '../types';
+import { ADDR, DriveSignatureType, EID, GQLNodeInterface, GQLTransactionsResultInterface, TxID } from '../types';
 import { VersionedDriveKey } from '../types/entity_key';
 import { readJWKFile } from '../utils/common';
-import { deriveDriveKey, driveEncrypt, generateWalletSignatureV2 } from '../utils/crypto';
+import { deriveDriveKey, deriveFileKey, driveEncrypt, generateWalletSignatureV2 } from '../utils/crypto';
 import { DRIVE_KEY_ARGON2ID_V1, clearStretchedPasswordCache, stretchDrivePassword } from '../utils/drive_key_argon2id';
-import { GatewayAPI } from '../utils/gateway_api';
+import { GatewayAPI, TxDataTooLargeError } from '../utils/gateway_api';
+import axios from 'axios';
+import { ArFSPrivateFolderTransactionData } from './tx/arfs_tx_data_types';
 import { ArFSDAOAuthenticatedWeb } from '../web/arfsdao_authenticated_web';
 import { ArFSDAO } from './arfsdao';
 import { ArDrive } from '../ardrive';
@@ -150,12 +152,39 @@ describe('fetchDriveKeyRecords', () => {
 
 	it('leaves out a record over 1 MiB as posted whose body is too big to read, and reads the rest', async () => {
 		bounded.callsFake(async (id: unknown) => {
-			if (`${id}` === txId('huge')) throw new Error('maxContentLength size of 1048576 exceeded');
+			if (`${id}` === txId('huge')) throw new TxDataTooLargeError(`${id}`, 1024 * 1024);
 			return Buffer.alloc(1040);
 		});
 		expect(
 			await kept([recordNode('huge', driveId, owner, {}, 50 * 1024 * 1024), recordNode('good', driveId, owner)])
 		).to.deep.equal([txId('good')]);
+	});
+
+	it('a record declared over 1 MiB whose body fails to load for another reason is a failed read, not junk', async () => {
+		bounded.rejects(new Error('could not fetch: status 404'));
+		stub(gatewayApi, 'gqlRequest').resolves(page([recordNode('huge', driveId, owner, {}, 50 * 1024 * 1024)]));
+		let error: unknown;
+		try {
+			await fetchDriveKeyRecords(gatewayApi, driveId, owner);
+		} catch (e) {
+			error = e;
+		}
+		expect(error).to.be.instanceOf(Error).and.not.instanceOf(TxDataTooLargeError);
+	});
+
+	it('getTxDataBounded refuses a body over its bound even when the transport doesn’t', async () => {
+		restore();
+		const axiosInstance = axios.create();
+		stub(axiosInstance, 'get').resolves({ status: 200, data: new ArrayBuffer(2048) });
+		const api = new GatewayAPI({ gatewayUrl: new URL('http://localhost:1'), axiosInstance });
+		let error: unknown;
+		try {
+			await api.getTxDataBounded(TxID(txId('big')), 1024);
+		} catch (e) {
+			error = e;
+		}
+		expect(error).to.be.instanceOf(TxDataTooLargeError);
+		expect((await api.getTxDataBounded(TxID(txId('big')), 4096)).length).to.equal(2048);
 	});
 
 	it('never reads the body of a record the user ignores', async () => {
@@ -329,6 +358,22 @@ describe('drive-key records no password opens', function () {
 			await dao.driveKeyForWriting(EID(driveId), key, ADDR(owner));
 		});
 
+		it('a CTR download check honours the records the user ignored', async () => {
+			(gatewayApi.getTxDataBounded as SinonStub).callsFake(async (id: unknown) => {
+				if (`${id}` === records[0].id) throw new Error('could not fetch: status 404');
+				return data.get(`${id}`)!;
+			});
+			dao.ignoreDriveKeyRecords([records[0].id]);
+			const fileId = uuidv4();
+			const fileKey = await deriveFileKey(fileId, new VersionedDriveKey(original, DriveSignatureType.v2));
+			await dao.checkPrivateDataKey(
+				{ driveId: EID(driveId), fileId: EID(fileId), dataTxId: TxID(txId('data')), fileKey },
+				new VersionedDriveKey(original, DriveSignatureType.v2),
+				{ txId: TxID(txId('data')), cipherIV: 'AAAAAAAAAAAAAAAA', cipher: 'AES256-CTR' },
+				ADDR(owner)
+			);
+		});
+
 		it('ignoring is per instance: a new one is read-only again', async () => {
 			dao.ignoreDriveKeyRecords([records[0].id]);
 			const other = new ArFSDAO(wallet, fakeArweave);
@@ -365,6 +410,23 @@ describe('drive-key records no password opens', function () {
 			dao.ignoreDriveKeyRecords(key.unopenedTxIds);
 			const writing = (await dao.driveKeyForWriting(EID(driveId), key, ADDR(owner))) as RingDriveKey;
 			expect(writing.ring.current.id).to.equal(keyId);
+		});
+
+		it('the DAO refuses a private folder encrypted with an earlier key, before anything is posted', async () => {
+			const upload = stub(dao as unknown as { uploadMetaData: () => unknown }, 'uploadMetaData').rejects(
+				new Error('nothing may be posted')
+			);
+			const key = (await dao.getPrivateDriveKey(EID(driveId), 'the new password')) as RingDriveKey;
+			dao.ignoreDriveKeyRecords(key.unopenedTxIds);
+			const stale = await ArFSPrivateFolderTransactionData.from(
+				'f',
+				new VersionedDriveKey(original, DriveSignatureType.v2)
+			);
+			const e = await thrown(() =>
+				dao.createPrivateFolder({ driveId: EID(driveId), parentFolderId: EID(uuidv4()), folderData: stale })
+			);
+			expect(e).to.be.instanceOf(DriveKeyOutdatedError);
+			expect(upload.called).to.be.false;
 		});
 
 		it('the old password is still told the password changed', async () => {

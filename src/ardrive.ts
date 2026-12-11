@@ -1313,7 +1313,8 @@ export class ArDrive extends ArDriveAnonymous {
 			folderData,
 			driveId,
 			rewardSettings,
-			parentFolderId
+			parentFolderId,
+			owner
 		});
 
 		const arFSResult: ArFSResult = {
