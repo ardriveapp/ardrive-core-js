@@ -3090,7 +3090,8 @@ export class ArFSDAO extends ArFSDAOAnonymous implements IArFSDAO {
 				return this.caches.privateFileCache.put(cacheKey, Promise.resolve(file));
 			} catch (e) {
 				// Match the full-replay path's skip semantics so the entity SET is identical.
-				if (e instanceof InvalidFileStateException) {
+				// SyntaxError: the metadata decrypted but is not JSON (MetadataNotJsonError).
+				if (e instanceof SyntaxError || e instanceof InvalidFileStateException) {
 					console.error(`Error building file. Skipping... Error: ${e}`);
 					return null;
 				}

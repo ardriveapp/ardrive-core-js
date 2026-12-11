@@ -566,3 +566,27 @@ describe('a changed drive whose newest drive entity is relabelled AES256-CTR', f
 		}
 	});
 });
+
+/** Drive State's snapshot path skips the same broken files as a full replay, so it never falls back for one. */
+describe('snapshot listing of a file whose metadata is not JSON', () => {
+	afterEach(() => restore());
+
+	it('is skipped, as a full replay skips it, and the other files are listed', async () => {
+		const wallet = readJWKFile('./test_wallet.json') as JWKWallet;
+		const dao = new ArFSDAO(wallet, fakeArweave);
+		const good = { fileId: EID('22222222-2222-4222-8222-222222222222') };
+		const build = stub(ArFSPrivateFileBuilder.prototype, 'build');
+		build.onFirstCall().rejects(new MetadataNotJsonError(true));
+		build.onSecondCall().resolves(good as never);
+		const node = (id: string) =>
+			({ id: id.padEnd(43, '0'), tags: [{ name: 'File-Id', value: `${good.fileId}` }] }) as GQLNodeInterface;
+
+		const files = await (
+			dao as unknown as {
+				buildPrivateFilesFromNodes(n: GQLNodeInterface[], k: EntityKey, o: unknown): Promise<unknown[]>;
+			}
+		).buildPrivateFilesFromNodes([node('bad'), node('good')], new EntityKey(randomBytes(32)), ADDR('o'.repeat(43)));
+
+		expect(files).to.have.length(1);
+	});
+});
