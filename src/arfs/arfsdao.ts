@@ -3226,7 +3226,8 @@ export class ArFSDAO extends ArFSDAOAnonymous implements IArFSDAO {
 									)
 								: entityType === 'folder'
 									? await fileDecrypt(cipherIV, key, data, cipher)
-									: await driveDecrypt(cipherIV, key, data, cipher)
+									: await driveDecrypt(cipherIV, key, data, cipher),
+							cipher
 						)
 				});
 				// The row records the tag, so a row opened by a key its tag doesn't name would be read with the wrong one

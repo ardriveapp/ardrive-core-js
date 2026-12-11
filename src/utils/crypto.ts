@@ -49,13 +49,35 @@ export function aesCtrInitialCounterFromIv(iv: Buffer): Buffer {
 }
 
 /**
- * Decrypted metadata as the JSON object it must be. Throws a SyntaxError for anything else, so that a key
- * which decrypts AES256-CTR metadata to garbage counts as a key that didn't open it.
+ * Metadata that decrypted but is not a JSON object. A SyntaxError, so listings skip it as before.
+ * `authenticated` is true when the cipher checked the key (AES256-GCM): that key is the entity's, so its
+ * contents are what is wrong, and no other key is tried.
  */
-export function parseEntityJson<T = Record<string, unknown>>(decrypted: Buffer | Uint8Array): T {
-	const parsed: unknown = JSON.parse(Buffer.from(decrypted).toString('utf8'));
+export class MetadataNotJsonError extends SyntaxError {
+	constructor(
+		readonly authenticated: boolean,
+		cause?: unknown
+	) {
+		super(`the decrypted metadata is not a JSON object${cause instanceof Error ? `: ${cause.message}` : ''}`);
+		this.name = 'MetadataNotJsonError';
+	}
+}
+
+/**
+ * Decrypted metadata as the JSON object it must be. Throws {@link MetadataNotJsonError} for anything else.
+ * Under AES256-CTR, which has no authentication tag, that means the key didn't open it, and another key is
+ * tried. Under AES256-GCM (the default) the key is proven right, so the error is about the contents.
+ */
+export function parseEntityJson<T = Record<string, unknown>>(decrypted: Buffer | Uint8Array, cipher?: string): T {
+	const authenticated = cipher !== CIPHER_AES_256_CTR;
+	let parsed: unknown;
+	try {
+		parsed = JSON.parse(Buffer.from(decrypted).toString('utf8'));
+	} catch (e) {
+		throw new MetadataNotJsonError(authenticated, e);
+	}
 	if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
-		throw new SyntaxError('the decrypted metadata is not a JSON object');
+		throw new MetadataNotJsonError(authenticated);
 	}
 	return parsed as T;
 }

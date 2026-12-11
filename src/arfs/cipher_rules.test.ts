@@ -9,7 +9,14 @@ import { ArFSDAOAuthenticatedWeb } from '../web/arfsdao_authenticated_web';
 import { EntityKey, VersionedDriveKey } from '../types/entity_key';
 import { EntityDecryptionError, EntityUnreadableError } from '../types/exceptions';
 import { gatewayUrlForArweave, readJWKFile } from '../utils/common';
-import { deriveDriveKey, deriveFileKey, driveEncrypt, fileEncrypt, generateWalletSignatureV2 } from '../utils/crypto';
+import {
+	MetadataNotJsonError,
+	deriveDriveKey,
+	deriveFileKey,
+	driveEncrypt,
+	fileEncrypt,
+	generateWalletSignatureV2
+} from '../utils/crypto';
 import { argon2idRunCount, clearStretchedPasswordCache, stretchDrivePassword } from '../utils/drive_key_argon2id';
 import { JWKWallet } from '../jwk_wallet';
 import { ArFSDAO } from './arfsdao';
@@ -232,6 +239,27 @@ describe('metadata cipher rules', () => {
 			);
 			expect(await error(() => readFolder(n, k1))).to.be.instanceOf(EntityUnreadableError);
 		});
+
+		// GCM proves the key: metadata that decrypts but isn't a JSON object is bad contents, a SyntaxError a listing
+		// skips, never a key the reader lacks, whatever its Drive-Key-Id says
+		for (const hint of [undefined, strayId]) {
+			it(`a GCM file under a held key that isn't JSON is a SyntaxError${hint ? ', even naming a key the ring lacks' : ''}`, async () => {
+				const fileKey = await deriveFileKey(fileId, asDriveKey(k1));
+				const gcm = await fileEncrypt(fileKey, Buffer.from('not json at all'));
+				const n = node(
+					'gcm-not-json',
+					'file',
+					{ name: 'File-Id', value: fileId },
+					gcm,
+					hint ? [{ name: 'Drive-Key-Id', value: hint }] : []
+				);
+				const e = await error(() => readFile(n, k1));
+				expect(e).to.be.instanceOf(SyntaxError);
+				expect(e).to.be.instanceOf(MetadataNotJsonError);
+				expect((e as MetadataNotJsonError).authenticated).to.be.true;
+				expect(e).to.not.be.instanceOf(DriveKeyNotHeldError);
+			});
+		}
 
 		it('a GCM file still says when it is under a key the ring lacks', async () => {
 			const fileKey = await deriveFileKey(

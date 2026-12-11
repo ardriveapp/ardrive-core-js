@@ -24,10 +24,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
       `DriveKeyNotHeldError`, whatever its `Drive-Key-Id` says, so a relabelled entity can't make a
       drive look changed.
     - An AES256-CTR `Cipher-IV` must be 12 bytes. A 16-byte one, which no client writes, is refused.
+    - GCM metadata whose key authenticates it but that is not a JSON object throws `MetadataNotJsonError`, a
+      `SyntaxError` that listings skip as before. No other key is tried, and it is never `DriveKeyNotHeldError`.
 
 ### Added
 
-- `parseEntityJson` and `assertDriveCipher`, and the `EntityDecryptionError` and
+- `parseEntityJson`, `MetadataNotJsonError` and `assertDriveCipher`, and the `EntityDecryptionError` and
   `EntityUnreadableError` exports from the Node entry point.
 
 ## [5.3.0] - 2026-12-10

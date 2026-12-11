@@ -195,7 +195,10 @@ export class ArFSPrivateFolderBuilder extends ArFSFolderBuilder<ArFSPrivateFolde
 				entity: 'folder',
 				// A JSON object or the key didn't open it: CTR folder metadata has no tag to say so
 				attempt: async (key) =>
-					parseEntityJson<EntityMetaDataTransactionData>(await fileDecrypt(cipherIV, key, dataBuffer, cipher))
+					parseEntityJson<EntityMetaDataTransactionData>(
+						await fileDecrypt(cipherIV, key, dataBuffer, cipher),
+						cipher
+					)
 			});
 
 			// Get the folder name

@@ -279,7 +279,10 @@ export class ArFSPrivateFileBuilder extends ArFSFileBuilder<ArFSPrivateFile> {
 			// A JSON object or the key didn't open it: CTR file metadata has no tag to say so
 			const open = async (key: FileKey) => ({
 				key,
-				json: parseEntityJson<FileMetaDataTransactionData>(await fileDecrypt(cipherIV, key, dataBuffer, cipher))
+				json: parseEntityJson<FileMetaDataTransactionData>(
+					await fileDecrypt(cipherIV, key, dataBuffer, cipher),
+					cipher
+				)
 			});
 			const { key: metaDataKey, json: decryptedFileJSON } = this.fileKey
 				? await openWithFileKey(open, this.fileKey, cipher)

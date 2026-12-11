@@ -239,7 +239,10 @@ export class ArFSPrivateDriveBuilder extends ArFSDriveBuilder<ArFSPrivateDrive> 
 				cipher,
 				entity: 'drive',
 				attempt: async (key) =>
-					parseEntityJson<DriveMetaDataTransactionData>(await driveDecrypt(cipherIV, key, dataBuffer, cipher))
+					parseEntityJson<DriveMetaDataTransactionData>(
+						await driveDecrypt(cipherIV, key, dataBuffer, cipher),
+						cipher
+					)
 			});
 
 			this.name = decryptedDriveJSON.name;

@@ -1,7 +1,7 @@
 import { buildQuery } from '../utils/query';
 import { parse as uuidParse } from 'uuid';
 import { JWKWallet } from '../jwk_wallet';
-import { CIPHER_AES_256_CTR, deriveFileKey, generateWalletSignatureV2 } from '../utils/crypto';
+import { CIPHER_AES_256_CTR, MetadataNotJsonError, deriveFileKey, generateWalletSignatureV2 } from '../utils/crypto';
 import { EntityUnreadableError } from '../types/exceptions';
 import { DRIVE_KEY_ARGON2ID_V1, stretchDrivePassword } from '../utils/drive_key_argon2id';
 import { DriveStateProtection } from '../drive_state/drive_state_envelope';
@@ -361,6 +361,8 @@ export async function openWithDriveKey<T>(params: {
 		try {
 			return { result: await attempt(driveKey, undefined) };
 		} catch (e) {
+			// The cipher proved this key the entity's: its contents are wrong, and no other key would do better
+			if (e instanceof MetadataNotJsonError && e.authenticated) throw e;
 			firstError = e;
 		}
 	}
@@ -392,6 +394,7 @@ export async function openWithDriveKey<T>(params: {
 				version
 			};
 		} catch (e) {
+			if (e instanceof MetadataNotJsonError && e.authenticated) throw e;
 			lastError = e;
 		}
 	}
