@@ -9,7 +9,12 @@ import { deriveDriveKey, driveEncrypt, generateWalletSignatureV2 } from '../util
 import { DRIVE_KEY_ARGON2ID_V1, clearStretchedPasswordCache, stretchDrivePassword } from '../utils/drive_key_argon2id';
 import { GatewayAPI } from '../utils/gateway_api';
 import { ArFSDAO } from './arfsdao';
-import { DrivePasswordChangedError, RingDriveKey, clearDriveKeyRingCache } from './drive_key_ring_resolver';
+import {
+	DriveKeyOutdatedError,
+	DrivePasswordChangedError,
+	RingDriveKey,
+	clearDriveKeyRingCache
+} from './drive_key_ring_resolver';
 import {
 	DriveKeyVersion,
 	ORIGINAL_DRIVE_KEY_ID,
@@ -28,6 +33,7 @@ describe('getPrivateDriveKey on a drive whose password was changed', function ()
 	const oldPassword = 'the first password';
 	const newPassword = 'the second password';
 	const keyId = '3f0e6c1a-8d2b-4f57-9a61-0c5d7e2b4a10';
+	let recordOwner = '';
 
 	let dao: ArFSDAO;
 	let driveId: string;
@@ -76,6 +82,7 @@ describe('getPrivateDriveKey on a drive whose password was changed', function ()
 			Buffer.concat([Buffer.from('drive'), Buffer.from(uuidParse(driveId) as Uint8Array)])
 		);
 		const stretched = await stretchDrivePassword(newPassword, `${await wallet.getAddress()}`);
+		recordOwner = `${await wallet.getAddress()}`;
 		k1 = driveKeyVersionFromStretched({ stretched, walletSignature: signature, driveId, keyId });
 	});
 
@@ -93,8 +100,10 @@ describe('getPrivateDriveKey on a drive whose password was changed', function ()
 		data.set(recordId, Buffer.from(sealed.data));
 		const record = {
 			id: recordId,
+			owner: { address: recordOwner },
 			tags: [
 				{ name: 'Entity-Type', value: 'drive-key' },
+				{ name: 'Cipher', value: 'AES256-GCM' },
 				{ name: 'Drive-Id', value: driveId },
 				{ name: 'Drive-Key-Id', value: keyId },
 				{ name: 'Cipher-IV', value: Buffer.from(sealed.iv).toString('base64') }
@@ -106,6 +115,7 @@ describe('getPrivateDriveKey on a drive whose password was changed', function ()
 			return page([query.includes('HEIGHT_ASC') ? first : latest]);
 		});
 		stub(gatewayApi, 'getTxData').callsFake(async (txId) => data.get(`${txId}`)!);
+		stub(gatewayApi, 'getTxDataBounded').callsFake(async (txId) => data.get(`${txId}`)!);
 	});
 	afterEach(() => restore());
 
@@ -128,13 +138,16 @@ describe('getPrivateDriveKey on a drive whose password was changed', function ()
 		expect(error).to.be.instanceOf(DrivePasswordChangedError);
 	});
 
-	it('a password from between two changes is told the password changed', async () => {
+	// ArweaveFS.md, "Rules for a reader": a record that doesn't open is ignored as long as another does, and
+	// the drive is not written while one exists. So the password reads, and writes are refused.
+	it('a password from between two changes reads the drive, and may not write', async () => {
 		const k2Id = 'b7a4d9e2-15c3-4e88-a0f6-92d1c3b5e7f4';
 		const signature = await generateWalletSignatureV2(
 			wallet.getPrivateKey(),
 			Buffer.concat([Buffer.from('drive'), Buffer.from(uuidParse(driveId) as Uint8Array)])
 		);
 		const stretched = await stretchDrivePassword('the third password', `${await wallet.getAddress()}`);
+		recordOwner = `${await wallet.getAddress()}`;
 		const k2 = driveKeyVersionFromStretched({ stretched, walletSignature: signature, driveId, keyId: k2Id });
 		const records = [
 			{ key: k1, earlier: [k0] },
@@ -145,8 +158,10 @@ describe('getPrivateDriveKey on a drive whose password was changed', function ()
 			data.set(id, Buffer.from(sealed.data));
 			return {
 				id,
+				owner: { address: recordOwner },
 				tags: [
 					{ name: 'Entity-Type', value: 'drive-key' },
+					{ name: 'Cipher', value: 'AES256-GCM' },
 					{ name: 'Drive-Id', value: driveId },
 					{ name: 'Drive-Key-Id', value: key.id },
 					{ name: 'Cipher-IV', value: Buffer.from(sealed.iv).toString('base64') }
@@ -161,13 +176,20 @@ describe('getPrivateDriveKey on a drive whose password was changed', function ()
 			return page([query.includes('HEIGHT_ASC') ? first : latest]);
 		});
 
+		const key = (await dao.getPrivateDriveKey(driveId as never, newPassword)) as RingDriveKey;
+		expect(key).to.be.instanceOf(RingDriveKey);
+		expect(key.whole).to.be.false;
+		expect(key.ring.current.id).to.equal(keyId);
+		expect(key.unopenedTxIds).to.deep.equal([records[1].id]);
+
 		let error: unknown;
 		try {
-			await dao.getPrivateDriveKey(driveId as never, newPassword);
+			await dao.driveKeyForWriting(driveId as never, key, (await wallet.getAddress()) as never);
 		} catch (e) {
 			error = e;
 		}
-		expect(error).to.be.instanceOf(DrivePasswordChangedError);
+		expect(error).to.be.instanceOf(DriveKeyOutdatedError);
+		expect((error as DriveKeyOutdatedError).unopenedTxIds).to.deep.equal([records[1].id]);
 	});
 
 	it('a wrong password is still wrong', async () => {

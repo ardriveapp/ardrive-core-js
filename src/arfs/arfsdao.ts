@@ -213,8 +213,9 @@ import { DriveSignatureInfo, DriveSignatureType } from '../types/types';
 import { errorMessage } from '../utils/error_message';
 import { parseDriveSignatureType } from '../utils/common_browser';
 import { openDriveWithPassword } from './drive_key_candidates';
-import { DRIVE_KEY_ID_TAG } from './drive_key_versions';
+import { DRIVE_KEY_ID_TAG, driveKeyIdOf } from './drive_key_versions';
 import {
+	DriveKeyOutdatedError,
 	DrivePasswordChangedError,
 	RingDriveKey,
 	driveStateProtectionFor,
@@ -392,8 +393,11 @@ export class ArFSDAO extends ArFSDAOAnonymous implements IArFSDAO {
 		driveId,
 		rewardSettings,
 		parentFolderId,
-		folderData
+		folderData,
+		owner
 	}: ArFSPrivateCreateFolderParams): Promise<ArFSCreateFolderResult> {
+		// Encrypted already: refused unless with the drive's newest key, which a direct caller may not hold
+		await this.assertWritingKey(driveId, folderData.driveKey, owner);
 		const folderId = EID(v4());
 		const { id, dataCaches, fastFinalityIndexes } = await this.uploadMetaData(
 			new ArFSPrivateFolderMetaDataPrototype(driveId, folderId, folderData, parentFolderId),
@@ -806,6 +810,17 @@ export class ArFSDAO extends ArFSDAOAnonymous implements IArFSDAO {
 		transactionData,
 		newParentFolderId
 	}: ArFSMoveParams<ArFSPrivateFile, ArFSPrivateFileMetadataTransactionData>): Promise<ArFSMovePrivateFileResult> {
+		const owner = await this.getDriveOwnerForFileId(originalMetaData.entityId);
+		// Encrypted already, and file metadata carries no drive key: its file key and key ID must be the
+		// ones the drive's newest key makes, which the key the file was read with leads to
+		const writing = await this.driveKeyForWriting(originalMetaData.driveId, originalMetaData.driveKey, owner);
+		const fileKey = await deriveFileKey(`${originalMetaData.fileId}`, writing);
+		if (
+			!fileKey.keyData.equals(transactionData.fileKey.keyData) ||
+			driveKeyIdOf(writing) !== transactionData.driveKeyId
+		) {
+			throw new DriveKeyOutdatedError(`${originalMetaData.driveId}`);
+		}
 		const { id, dataCaches, fastFinalityIndexes } = await this.uploadMetaData(
 			new ArFSPrivateFileMetaDataPrototype(
 				transactionData,
@@ -816,7 +831,6 @@ export class ArFSDAO extends ArFSDAOAnonymous implements IArFSDAO {
 			),
 			metaDataBaseReward
 		);
-		const owner = await this.getDriveOwnerForFileId(originalMetaData.entityId);
 		await this.forgetPrivateFile(originalMetaData.entityId, owner, originalMetaData.driveKey, [
 			transactionData.fileKey,
 			originalMetaData.fileKey
@@ -861,6 +875,9 @@ export class ArFSDAO extends ArFSDAOAnonymous implements IArFSDAO {
 		transactionData,
 		newParentFolderId
 	}: ArFSMoveParams<ArFSPrivateFolder, ArFSPrivateFolderTransactionData>): Promise<ArFSMovePrivateFolderResult> {
+		const owner = await this.getDriveOwnerForFolderId(originalMetaData.entityId);
+		// Encrypted already: refused unless with the drive's newest key, which a direct caller may not hold
+		await this.assertWritingKey(originalMetaData.driveId, transactionData.driveKey, owner);
 		const { id, dataCaches, fastFinalityIndexes } = await this.uploadMetaData(
 			new ArFSPrivateFolderMetaDataPrototype(
 				originalMetaData.driveId,
@@ -871,7 +888,6 @@ export class ArFSDAO extends ArFSDAOAnonymous implements IArFSDAO {
 			),
 			metaDataBaseReward
 		);
-		const owner = await this.getDriveOwnerForFolderId(originalMetaData.entityId);
 		this.caches.privateFolderCache.remove({
 			folderId: originalMetaData.entityId,
 			owner,
@@ -2389,11 +2405,17 @@ export class ArFSDAO extends ArFSDAOAnonymous implements IArFSDAO {
 		const signatureInfo = await this.getDriveSignatureInfo(driveId, owner);
 
 		// A drive whose password was changed: the password opens its drive-key records, and so every key.
-		const records = await fetchDriveKeyRecords(this.gatewayApi, `${driveId}`, `${owner}`);
+		// Records the user named to ignore are left out, as if the drive didn't have them.
+		const records = await fetchDriveKeyRecords(
+			this.gatewayApi,
+			`${driveId}`,
+			`${owner}`,
+			this.ignoredRecordsSnapshot()
+		);
 		const ringKey = await openDriveKeyRecordsWithPassword({ password, wallet, driveId: `${driveId}`, records });
 		if (ringKey) {
-			// A password from between two changes opens only the records up to it
-			if (!ringKey.whole) throw new DrivePasswordChangedError(`${driveId}`);
+			// Records it doesn't open (another password's, or junk) don't stop it reading: the key is not
+			// whole, so writes refuse until the user opens or ignores them (ArweaveFS.md, "Rules for a reader")
 			return ringKey;
 		}
 
@@ -2441,7 +2463,13 @@ export class ArFSDAO extends ArFSDAOAnonymous implements IArFSDAO {
 			throw new Error('Incorrect password: it could not decrypt the target private drive!');
 		}
 		if (records.length > 0) {
-			throw new DrivePasswordChangedError(`${driveId}`);
+			// The password makes the original key but opens no record: it was changed. The original key
+			// reads what was written before the change and never writes.
+			throw new DrivePasswordChangedError(
+				`${driveId}`,
+				opened.driveKey,
+				records.map((r) => r.txId)
+			);
 		}
 		return opened.driveKey;
 	}
