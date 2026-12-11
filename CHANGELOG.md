@@ -31,6 +31,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `parseEntityJson`, `MetadataNotJsonError` and `assertDriveCipher`, and the `EntityDecryptionError` and
   `EntityUnreadableError` exports from the Node entry point.
+- `clearDriveKeyRingCache` and `DriveKeyVersionsUnsupportedError`, exported from both entry points.
+- `buildQuery({ withDataSize })` asks for each transaction's declared data size.
+- `TxDataTooLargeError`, thrown by `GatewayAPI.getTxDataBounded` for a body over its bound, and
+  `assertWritingKey` on the DAOs.
 
 ### Fixed
 
@@ -59,13 +63,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (`DriveKeyOutdatedError`), as the other DAO writes already did. Before, only `ArDrive` checked.
 - The web build's `getPrivateDriveKey` called both passwords of a drive whose password was changed wrong.
   It now throws `DriveKeyVersionsUnsupportedError` for a drive with `drive-key` records.
-
-### Added
-
-- `clearDriveKeyRingCache` and `DriveKeyVersionsUnsupportedError`, exported from both entry points.
-- `buildQuery({ withDataSize })` asks for each transaction's declared data size.
-- `TxDataTooLargeError`, thrown by `GatewayAPI.getTxDataBounded` for a body over its bound, and
-  `assertWritingKey` on the DAOs.
 
 ## [5.3.0] - 2026-12-10
 

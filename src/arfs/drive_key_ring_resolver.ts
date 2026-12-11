@@ -1,7 +1,13 @@
 import { buildQuery } from '../utils/query';
 import { parse as uuidParse, validate as uuidValidate, version as uuidVersion } from 'uuid';
 import { JWKWallet } from '../jwk_wallet';
-import { CIPHER_AES_256_CTR, CIPHER_AES_256_GCM, MetadataNotJsonError, deriveFileKey, generateWalletSignatureV2 } from '../utils/crypto';
+import {
+	CIPHER_AES_256_CTR,
+	CIPHER_AES_256_GCM,
+	MetadataNotJsonError,
+	deriveFileKey,
+	generateWalletSignatureV2
+} from '../utils/crypto';
 import { EntityUnreadableError } from '../types/exceptions';
 import { DRIVE_KEY_ARGON2ID_V1, stretchDrivePassword } from '../utils/drive_key_argon2id';
 import { DriveStateProtection, decodeCipherIV } from '../drive_state/drive_state_envelope';
