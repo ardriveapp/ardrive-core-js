@@ -9,16 +9,21 @@ import { ArFSDAOAuthenticatedWeb } from '../web/arfsdao_authenticated_web';
 import { EntityKey, VersionedDriveKey } from '../types/entity_key';
 import { EntityDecryptionError, EntityUnreadableError } from '../types/exceptions';
 import { gatewayUrlForArweave, readJWKFile } from '../utils/common';
-import { deriveDriveKey, deriveFileKey, driveEncrypt, fileEncrypt } from '../utils/crypto';
-import { argon2idRunCount, clearStretchedPasswordCache } from '../utils/drive_key_argon2id';
+import { deriveDriveKey, deriveFileKey, driveEncrypt, fileEncrypt, generateWalletSignatureV2 } from '../utils/crypto';
+import { argon2idRunCount, clearStretchedPasswordCache, stretchDrivePassword } from '../utils/drive_key_argon2id';
 import { JWKWallet } from '../jwk_wallet';
 import { ArFSDAO } from './arfsdao';
 import { GatewayAPI } from '../utils/gateway_api';
 import { ArFSPrivateDriveBuilder } from './arfs_builders/arfs_drive_builders';
 import { ArFSPrivateFileBuilder } from './arfs_builders/arfs_file_builders';
 import { ArFSPrivateFolderBuilder } from './arfs_builders/arfs_folder_builders';
-import { DriveKeyNotHeldError, clearDriveKeyRingCache } from './drive_key_ring_resolver';
-import { DriveKeyVersion, ORIGINAL_DRIVE_KEY_ID, sealDriveKeyRecord } from './drive_key_versions';
+import { DriveKeyNotHeldError, RingDriveKey, clearDriveKeyRingCache } from './drive_key_ring_resolver';
+import {
+	DriveKeyVersion,
+	ORIGINAL_DRIVE_KEY_ID,
+	driveKeyVersionFromStretched,
+	sealDriveKeyRecord
+} from './drive_key_versions';
 
 /**
  * The Cipher tag comes from the gateway and nothing authenticates it (ArweaveFS.md, "Ciphers").
@@ -385,5 +390,96 @@ describe('the drive password check and a relabelled drive entity', function () {
 			e = err;
 		}
 		expect(e).to.be.instanceOf(EntityDecryptionError);
+	});
+});
+
+/**
+ * A drive whose password was changed opens through its drive-key records, not its drive entity. A gateway
+ * that relabels the newest drive entity must not stop the new password opening it.
+ */
+describe('a changed drive whose newest drive entity is relabelled AES256-CTR', function () {
+	this.timeout(120_000);
+
+	const wallet = readJWKFile('./test_wallet.json') as JWKWallet;
+	const driveId = '5a1d2c3b-4e5f-4a6b-8c7d-9e0f1a2b3c4d';
+	const keyId = '7c2e9a14-3b5d-4f60-8a71-b2c3d4e5f607';
+
+	it('the new password still opens it, with every key', async () => {
+		clearStretchedPasswordCache();
+		clearDriveKeyRingCache();
+		const owner = `${await wallet.getAddress()}`;
+		const original = await deriveDriveKey({
+			dataEncryptionKey: 'the old password',
+			driveId,
+			walletPrivateKey: JSON.stringify(wallet.getPrivateKey()),
+			driveSignatureType: DriveSignatureType.v2,
+			driveKeyDerivation: 'argon2id-v1'
+		});
+		const k0 = new DriveKeyVersion(ORIGINAL_DRIVE_KEY_ID, original.keyData);
+		const signature = await generateWalletSignatureV2(
+			wallet.getPrivateKey(),
+			Buffer.concat([Buffer.from('drive'), Buffer.from(driveId.replace(/-/g, ''), 'hex')])
+		);
+		const stretched = await stretchDrivePassword('the new password', owner);
+		const k1 = driveKeyVersionFromStretched({ stretched, walletSignature: signature, driveId, keyId });
+
+		const data = new Map<string, Buffer>();
+		const driveNode = async (id: string, key: DriveKeyVersion, cipher: string) => {
+			const enc = await driveEncrypt(
+				new EntityKey(Buffer.from(key.bytes)),
+				Buffer.from(JSON.stringify({ name: 'd', rootFolderId: driveId }))
+			);
+			data.set(id, enc.data);
+			return {
+				id,
+				owner: { address: owner },
+				tags: [
+					{ name: 'Drive-Id', value: driveId },
+					{ name: 'Entity-Type', value: 'drive' },
+					{ name: 'Drive-Privacy', value: 'private' },
+					{ name: 'Signature-Type', value: '2' },
+					{ name: 'Cipher', value: cipher },
+					{ name: 'Cipher-IV', value: enc.cipherIV },
+					...(key.tagValue ? [{ name: 'Drive-Key-Id', value: key.tagValue }] : [])
+				]
+			} as GQLNodeInterface;
+		};
+		const first = await driveNode('first'.padEnd(43, '0'), k0, 'AES256-GCM');
+		const latest = await driveNode('latest'.padEnd(43, '0'), k1, 'AES256-CTR');
+		const sealed = sealDriveKeyRecord({ driveId, key: k1, earlier: [k0] });
+		const recordId = 'rec'.padEnd(43, '0');
+		data.set(recordId, Buffer.from(sealed.data));
+		const record = {
+			id: recordId,
+			owner: { address: owner },
+			tags: [
+				{ name: 'Entity-Type', value: 'drive-key' },
+				{ name: 'Cipher', value: 'AES256-GCM' },
+				{ name: 'Drive-Id', value: driveId },
+				{ name: 'Drive-Key-Id', value: keyId },
+				{ name: 'Cipher-IV', value: Buffer.from(sealed.iv).toString('base64') }
+			]
+		} as GQLNodeInterface;
+		const page = (nodes: GQLNodeInterface[]) => ({
+			pageInfo: { hasNextPage: false },
+			edges: nodes.map((n) => ({ cursor: n.id, node: n }))
+		});
+
+		const gatewayApi = new GatewayAPI({ gatewayUrl: new URL('http://localhost:1'), maxRetriesPerRequest: 1 });
+		stub(gatewayApi, 'gqlRequest').callsFake(async ({ query }) =>
+			query.includes('"drive-key"') ? page([record]) : page([query.includes('HEIGHT_ASC') ? first : latest])
+		);
+		const body = async (id: unknown) => data.get(`${id}`)!;
+		stub(gatewayApi, 'getTxData').callsFake(body);
+		stub(gatewayApi, 'getTxDataBounded').callsFake(body);
+		const dao = new ArFSDAO(wallet, fakeArweave);
+		(dao as unknown as { gatewayApi: GatewayAPI }).gatewayApi = gatewayApi;
+		try {
+			const key = (await dao.getPrivateDriveKey(EID(driveId), 'the new password')) as RingDriveKey;
+			expect(key).to.be.instanceOf(RingDriveKey);
+			expect(key.ring.current.id).to.equal(keyId);
+		} finally {
+			restore();
+		}
 	});
 });
