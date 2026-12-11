@@ -460,7 +460,8 @@ function referentOf(linkPath: string): string {
 	let folder = root ? root : realpathSync(dirname(linkPath));
 	const parts = target
 		.slice(root.length)
-		.split(/[\\/]+/)
+		// A backslash is a separator on Windows only: on POSIX it can be part of a file name
+		.split(process.platform === 'win32' ? /[\\/]+/ : /\/+/)
 		.filter((part) => part !== '' && part !== '.');
 	if (parts.length === 0) return folder;
 	for (const part of parts.slice(0, -1)) {

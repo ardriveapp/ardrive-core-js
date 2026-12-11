@@ -263,6 +263,16 @@ describe('downloads are written whole or not at all', () => {
 		expect(existsSync(join(dir, 'a', 'file.bin'))).to.be.false;
 	});
 
+	it('on POSIX, a backslash in a link target is part of the file name, not a separator', async function () {
+		if (process.platform === 'win32') this.skip();
+		mkdirSync(join(dir, 'real'));
+		writeFileSync(join(dir, 'real', 'name.bin'), 'not this one');
+		linkOrSkip(this, 'real\\name.bin', join(dir, 'link.bin'));
+		await new ArFSPublicFileToDownload(publicEntity, Readable.from([plaintext]), join(dir, 'link.bin')).write();
+		expect(readFileSync(join(dir, 'real\\name.bin')).equals(plaintext)).to.be.true;
+		expect(readFileSync(join(dir, 'real', 'name.bin'), 'utf8')).to.equal('not this one');
+	});
+
 	it('removeDownloadsInProgress called as the download starts still removes its temporary file', async () => {
 		const source = new PassThrough();
 		const writing = new ArFSPublicFileToDownload(publicEntity, source, join(dir, 'f.bin'))
