@@ -14,6 +14,8 @@ import { DRIVE_KEY_ARGON2ID_V1, clearStretchedPasswordCache, stretchDrivePasswor
 import { GatewayAPI } from '../utils/gateway_api';
 import { ArFSDAOAuthenticatedWeb } from '../web/arfsdao_authenticated_web';
 import { ArFSDAO } from './arfsdao';
+import { ArDrive } from '../ardrive';
+import { ArDriveWeb } from '../web/ardrive_web';
 import {
 	DriveKeyOutdatedError,
 	DriveKeyVersionsUnsupportedError,
@@ -122,6 +124,7 @@ describe('fetchDriveKeyRecords', () => {
 			(n) => recordNode(n, driveId, owner, { 'Drive-Key-Id': '6ba7b810-9dad-11d1-80b4-00c04fd430c8' })
 		],
 		['no key id', (n) => recordNode(n, driveId, owner, { 'Drive-Key-Id': undefined })],
+		['an IV that is not base64', (n) => recordNode(n, driveId, owner, { 'Cipher-IV': '!!not base64!!' })],
 		[
 			'no owner',
 			(n) => {
@@ -404,6 +407,25 @@ describe('drive-key records no password opens', function () {
 			// The record ids are fine to print
 			expect(inspect(e)).to.include(records[0].id);
 		});
+	});
+
+	it('a key carried to another derivation keeps the records it does not open', async () => {
+		records = [realRecord(), junkRecord()];
+		latest = await driveNode(txId('drive-latest'), k1.bytes, keyId);
+		const key = (await dao.getPrivateDriveKey(EID(driveId), 'the new password')) as RingDriveKey;
+		const carried = key.withDriveKeyDerivation('argon2id-v1');
+		expect(carried).to.be.instanceOf(RingDriveKey);
+		expect(carried.whole).to.be.false;
+		expect(carried.unopenedTxIds).to.deep.equal(key.unopenedTxIds);
+	});
+
+	it('ArDrive and ArDriveWeb pass the records to ignore to their DAO', () => {
+		for (const cls of [ArDrive, ArDriveWeb]) {
+			const named: string[] = [];
+			const fake = { arFsDao: { ignoreDriveKeyRecords: (ids: Iterable<string>) => named.push(...ids) } };
+			cls.prototype.ignoreDriveKeyRecords.call(fake as never, [records[0]?.id ?? 'a', 'b']);
+			expect(named).to.have.length(2);
+		}
 	});
 
 	describe('the web entry point', () => {
