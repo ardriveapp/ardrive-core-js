@@ -6,7 +6,6 @@ import {
 	readdirSync,
 	readFileSync,
 	realpathSync,
-	renameSync,
 	rmSync,
 	Stats,
 	statSync
@@ -34,6 +33,7 @@ import { ArFSPublicFileWithPaths, ArFSPublicFolderWithPaths } from './arfs_entit
 import { assertCustomMetaData, CustomMetaData } from '../types/custom_metadata_types';
 import { SourceUri } from '../types/types';
 import { defaultArweaveGatewayPath } from '../utils/constants';
+import { renameWithRetry } from '../utils/rename_with_retry';
 
 const pipelinePromise = promisify(pipeline);
 
@@ -410,25 +410,6 @@ export function removeDownloadsInProgress(): void {
 		}
 	}
 	downloadsInProgress.clear();
-}
-
-/** Windows refuses a rename while another program (an indexer, antivirus) briefly holds either file open. */
-const RENAME_RETRY_CODES = new Set(['EPERM', 'EACCES', 'EBUSY']);
-const RENAME_ATTEMPTS = 10;
-
-async function renameWithRetry(from: string, to: string): Promise<void> {
-	for (let attempt = 1; ; attempt++) {
-		try {
-			renameSync(from, to);
-			return;
-		} catch (error) {
-			const code = (error as NodeJS.ErrnoException).code;
-			if (process.platform !== 'win32' || !code || !RENAME_RETRY_CODES.has(code) || attempt >= RENAME_ATTEMPTS) {
-				throw error;
-			}
-			await new Promise((resolve) => setTimeout(resolve, attempt * 50));
-		}
-	}
 }
 
 /** The file a download replaces: what a symbolic link at [path] points to, so the link is kept. */
