@@ -14,7 +14,8 @@ import { ArFSPrivateFileToDownload } from './arfs/arfs_file_wrapper';
 import { Readable } from 'stream';
 import { tmpdir } from 'os';
 import { DriveKeyVersion, ORIGINAL_DRIVE_KEY_ID, driveKeyIdOf, sealDriveKeyRecord } from './arfs/drive_key_versions';
-import { ArFSPrivateFileMetadataTransactionData } from './arfs/tx/arfs_tx_data_types';
+import { ArFSPrivateFileMetadataTransactionData, ArFSPrivateFolderTransactionData } from './arfs/tx/arfs_tx_data_types';
+import { ArFSDAOAuthenticatedWeb } from './web/arfsdao_authenticated_web';
 import { ArDriveCommunityOracle } from './community/ardrive_community_oracle';
 import { JWKWallet } from './jwk_wallet';
 import { GatewayAPI } from './utils/gateway_api';
@@ -31,7 +32,7 @@ import {
 	UnixTime,
 	W
 } from './types';
-import { VersionedDriveKey } from './types/entity_key';
+import { DriveKey, VersionedDriveKey } from './types/entity_key';
 import { readJWKFile } from './utils/common';
 import { deriveFileKey } from './utils/crypto';
 import { WalletDAO } from './wallet_dao';
@@ -156,6 +157,61 @@ describe('ArDrive private writes to a drive whose password was changed', () => {
 			expect(uploadMetaData.called).to.be.false;
 		});
 	}
+
+	describe('a DAO called directly with folder data already encrypted', () => {
+		const owner = ADDR(`${'o'.repeat(43)}`);
+
+		/** The DAO's own createPrivateFolder, with folder data encrypted under [key]. */
+		async function createWith(target: ArFSDAO | ArFSDAOAuthenticatedWeb, key: DriveKey): Promise<unknown> {
+			const folderData = await ArFSPrivateFolderTransactionData.from('n', key);
+			try {
+				await target.createPrivateFolder({ driveId, parentFolderId: parentId, folderData, owner } as never);
+			} catch (e) {
+				return e;
+			}
+			return undefined;
+		}
+
+		function webDao(): { web: ArFSDAOAuthenticatedWeb; posted: sinon.SinonStub } {
+			const web = new ArFSDAOAuthenticatedWeb(
+				{} as never,
+				(dao as unknown as { gatewayApi: GatewayAPI }).gatewayApi
+			);
+			const posted = stub(web as unknown as { uploadMetaData: () => Promise<unknown> }, 'uploadMetaData').rejects(
+				new Error('nothing may be posted')
+			);
+			return { web, posted };
+		}
+
+		it('ArFSDAO refuses folder data encrypted under an older key, and posts nothing', async () => {
+			expect(await createWith(dao, older)).to.be.instanceOf(DriveKeyOutdatedError);
+			expect(uploadMetaData.called).to.be.false;
+		});
+
+		it('ArFSDAO lets folder data encrypted under the key driveKeyForWriting gives through to the post', async () => {
+			const error = await createWith(dao, await dao.driveKeyForWriting(driveId, newest, owner));
+			expect(error).to.not.be.instanceOf(DriveKeyOutdatedError);
+			expect(uploadMetaData.calledOnce).to.be.true;
+		});
+
+		it('ArFSDAO refuses the newest key without its key ID: the folder would lack its Drive-Key-Id tag', async () => {
+			expect(await createWith(dao, newest)).to.be.instanceOf(DriveKeyOutdatedError);
+			expect(uploadMetaData.called).to.be.false;
+		});
+
+		it('the web DAO refuses folder data encrypted under an older key, and posts nothing', async () => {
+			const { web, posted } = webDao();
+			expect(await createWith(web, older)).to.be.instanceOf(DriveKeyOutdatedError);
+			expect(posted.called).to.be.false;
+		});
+
+		it('the web DAO lets folder data encrypted under the key driveKeyForWriting gives through to the post', async () => {
+			const { web, posted } = webDao();
+			const error = await createWith(web, await web.driveKeyForWriting(driveId, newest, owner));
+			expect(error).to.not.be.instanceOf(DriveKeyOutdatedError);
+			expect(posted.calledOnce).to.be.true;
+		});
+	});
 
 	it('renamePrivateFile writes with the newest key and keeps the data key', async () => {
 		const fileKey = await deriveFileKey(`${fileId}`, older);
