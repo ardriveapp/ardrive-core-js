@@ -48,8 +48,10 @@ describe('metadata cipher rules', () => {
 				cursor: RECORD_ID,
 				node: {
 					id: RECORD_ID,
+					owner: { address: owner },
 					tags: [
 						{ name: 'Entity-Type', value: 'drive-key' },
+						{ name: 'Cipher', value: 'AES256-GCM' },
 						{ name: 'Drive-Id', value: driveId },
 						{ name: 'Drive-Key-Id', value: k1Id },
 						{ name: 'Cipher-IV', value: Buffer.from(sealed.iv).toString('base64') }
@@ -71,6 +73,7 @@ describe('metadata cipher rules', () => {
 		});
 		stub(gatewayApi, 'gqlRequest').resolves(recordNodes);
 		stub(gatewayApi, 'getTxData').resolves(Buffer.from(sealed.data));
+		stub(gatewayApi, 'getTxDataBounded').resolves(Buffer.from(sealed.data));
 	});
 	afterEach(() => restore());
 
