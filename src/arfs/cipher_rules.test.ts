@@ -246,6 +246,49 @@ describe('metadata cipher rules', () => {
 		});
 	});
 
+	it('a file key given for unreadable CTR metadata gives EntityUnreadableError', async () => {
+		const fileKey = await deriveFileKey(fileId, asDriveKey(k1));
+		const gcm = await fileEncrypt(fileKey, fileJson);
+		const n = node('given-key', 'file', { name: 'File-Id', value: fileId }, { ...gcm, cipher: 'AES256-CTR' });
+		const builder = new ArFSPrivateFileBuilder(EID(fileId), gatewayApi, asDriveKey(k1), undefined, fileKey);
+		stub(builder, 'getDataForTxID').callsFake(async (txId) => entityData.get(`${txId}`)!);
+		expect(await error(() => builder.build(n))).to.be.instanceOf(EntityUnreadableError);
+	});
+
+	it('CTR metadata with no owner to read records for is unreadable when the key given does not open it', async () => {
+		const fileKey = await deriveFileKey(fileId, asDriveKey(k1));
+		const gcm = await fileEncrypt(fileKey, fileJson);
+		const n = node('no-owner', 'file', { name: 'File-Id', value: fileId }, { ...gcm, cipher: 'AES256-CTR' });
+		delete (n as { owner?: unknown }).owner;
+		expect(await error(() => readFile(n, k1))).to.be.instanceOf(EntityUnreadableError);
+	});
+
+	it('the web build lists the files it can open and skips one relabelled AES256-CTR', async () => {
+		const good = await legacyCtrFile();
+		const otherId = '0bad0000-0000-4000-8000-000000000001';
+		const gcm = await fileEncrypt(await deriveFileKey(otherId, asDriveKey(k1)), fileJson);
+		const bad = node('bad-file', 'file', { name: 'File-Id', value: otherId }, { ...gcm, cipher: 'AES256-CTR' });
+		(gatewayApi.gqlRequest as sinon.SinonStub).callsFake(async ({ query }: { query: string }) =>
+			query.includes('"drive-key"')
+				? recordNodes
+				: { pageInfo: { hasNextPage: false }, edges: [good, bad].map((x) => ({ cursor: x.id, node: x })) }
+		);
+		(gatewayApi.getTxData as sinon.SinonStub).callsFake(
+			async (txId: unknown) => entityData.get(`${txId}`) ?? Buffer.from(sealed.data)
+		);
+		const web = new ArFSDAOAuthenticatedWeb(
+			new ArweaveSigner((readJWKFile('./test_wallet.json') as JWKWallet).getPrivateKey()),
+			gatewayApi
+		);
+		const files = await web.getPrivateFilesWithParentFolderIds(
+			[EID('11111111-1111-4111-8111-111111111111')],
+			asDriveKey(k1),
+			ADDR('O'.repeat(43)),
+			EID(driveId)
+		);
+		expect(files.map((f) => f.name)).to.deep.equal(['legacy.txt']);
+	});
+
 	it('the web build lists the folders it can open and skips one relabelled AES256-CTR', async () => {
 		const good = node(
 			'good-folder',
