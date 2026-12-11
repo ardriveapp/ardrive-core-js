@@ -241,9 +241,14 @@ describe('drive-key records no password opens', function () {
 			id,
 			owner: { address: owner },
 			tags: [
+				{ name: 'App-Name', value: 'Unit Test' },
+				{ name: 'ArFS', value: '0.15' },
+				{ name: 'Content-Type', value: 'application/octet-stream' },
+				{ name: 'Unix-Time', value: '1700000000' },
 				{ name: 'Drive-Id', value: driveId },
 				{ name: 'Entity-Type', value: 'drive' },
 				{ name: 'Drive-Privacy', value: 'private' },
+				{ name: 'Drive-Auth-Mode', value: 'password' },
 				{ name: 'Signature-Type', value: '2' },
 				{ name: 'Drive-Key-Derivation', value: DRIVE_KEY_ARGON2ID_V1 },
 				{ name: 'Cipher', value: 'AES256-GCM' },
@@ -335,6 +340,28 @@ describe('drive-key records no password opens', function () {
 			expect(await thrown(() => dao.driveKeyForWriting(EID(driveId), key, ADDR(owner)))).to.be.instanceOf(
 				DriveKeyOutdatedError
 			);
+		});
+
+		it("the error's original key is refused for writing, even by a gateway that no longer lists the record", async () => {
+			const e = (await thrown(() => dao.getPrivateDriveKey(EID(driveId), password))) as DrivePasswordChangedError;
+			records = [];
+			clearDriveKeyRingCache();
+			expect(
+				await thrown(() => dao.driveKeyForWriting(EID(driveId), e.originalDriveKey!, ADDR(owner)))
+			).to.be.instanceOf(DriveKeyOutdatedError);
+		});
+
+		it("the error's original key still reads the drive", async () => {
+			const e = (await thrown(() => dao.getPrivateDriveKey(EID(driveId), password))) as DrivePasswordChangedError;
+			const drive = await dao.getPrivateDrive(EID(driveId), e.originalDriveKey!, ADDR(owner));
+			expect(`${drive.driveId}`).to.equal(driveId);
+		});
+
+		it("once the user ignores the record, the error's original key writes", async () => {
+			const e = (await thrown(() => dao.getPrivateDriveKey(EID(driveId), password))) as DrivePasswordChangedError;
+			dao.ignoreDriveKeyRecords(e.unopenedTxIds);
+			const writing = await dao.driveKeyForWriting(EID(driveId), e.originalDriveKey!, ADDR(owner));
+			expect(writing.keyData.equals(original)).to.be.true;
 		});
 
 		it('once the user ignores it, the password opens the drive and writes', async () => {

@@ -45,8 +45,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
       listed in `RingDriveKey.unopenedTxIds` and `DriveKeyOutdatedError.unopenedTxIds`.
     - When it opens none, but does make the original key, it is still `DrivePasswordChangedError`. That
       error now carries the original key, which reads the drive's history from before the change, and the
-      unopened record ids. The key is not a property of the error, so it never appears when the error is
-      printed, logged or serialized, `util.inspect` with `showHidden` included.
+      unopened record ids. The key is a `RingDriveKey` that is not whole, so a write refuses it before it
+      asks a gateway, which may not list the records yet. The key is not a property of the error, so it
+      never appears when the error is printed, logged or serialized, `util.inspect` with `showHidden`
+      included.
     - `ignoreDriveKeyRecords(txIds)` on `ArDrive`, `ArDriveWeb` and the DAOs leaves the named records out, as
       if the drive didn't have them. It lasts for that instance only and is never stored. Only the user may
       name records to ignore: ignoring a real password change writes past it.
@@ -59,8 +61,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Record bodies are read with a 1 MiB bound. In a browser, `getTxDataBounded` now reads with `fetch` as a
   stream and stops at the bound, since axios's browser transport buffers a whole body before checking it. A record the user ignores is left out before its body is read, on every
   path including the check before a CTR download, so one whose body can't be read can still be ignored.
-- The DAOs' `createPrivateFolder` refuses folder metadata encrypted with a key other than the drive's newest
-  (`DriveKeyOutdatedError`), as the other DAO writes already did. Before, only `ArDrive` checked.
+- The DAOs' `createPrivateFolder`, and `ArFSDAO`'s `movePrivateFolder` and `movePrivateFile`, refuse
+  metadata encrypted with a key other than the drive's newest (`DriveKeyOutdatedError`), as the other DAO
+  writes already did. Before, only `ArDrive` checked. `movePrivateFile`'s metadata carries no drive key, so
+  its file key and key ID are checked against those the newest key makes, reached from the key the file was
+  read with.
 - The web build's `getPrivateDriveKey` called both passwords of a drive whose password was changed wrong.
   It now throws `DriveKeyVersionsUnsupportedError` for a drive with `drive-key` records.
 

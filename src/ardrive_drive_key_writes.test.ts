@@ -205,6 +205,90 @@ describe('ArDrive private writes to a drive whose password was changed', () => {
 			expect(posted.called).to.be.false;
 		});
 
+		/** The DAO's own movePrivateFolder, with folder data encrypted under [key]. */
+		async function moveFolderWith(key: DriveKey): Promise<unknown> {
+			stub(dao, 'getDriveOwnerForFolderId').resolves(owner);
+			const transactionData = await ArFSPrivateFolderTransactionData.from('n', key);
+			const originalMetaData = { driveId, entityId: folderId, driveKey: key, customMetaDataGqlTags: {} };
+			try {
+				await dao.movePrivateFolder({
+					originalMetaData,
+					transactionData,
+					newParentFolderId: parentId
+				} as never);
+			} catch (e) {
+				return e;
+			}
+			return undefined;
+		}
+
+		/** The DAO's own movePrivateFile: the file was read with [readKey], its new metadata made under [key]. */
+		async function moveFileWith(readKey: DriveKey, key: DriveKey): Promise<unknown> {
+			stub(dao, 'getDriveOwnerForFileId').resolves(owner);
+			const transactionData = await ArFSPrivateFileMetadataTransactionData.from(
+				'n',
+				new ByteCount(1),
+				new UnixTime(1),
+				stubTransactionID,
+				'text/plain',
+				fileId,
+				key
+			);
+			const originalMetaData = {
+				driveId,
+				entityId: fileId,
+				fileId,
+				driveKey: readKey,
+				fileKey: await deriveFileKey(`${fileId}`, readKey),
+				customMetaDataGqlTags: {}
+			};
+			try {
+				await dao.movePrivateFile({
+					originalMetaData,
+					transactionData,
+					newParentFolderId: parentId
+				} as never);
+			} catch (e) {
+				return e;
+			}
+			return undefined;
+		}
+
+		it('ArFSDAO movePrivateFolder refuses folder data encrypted under an older key, and posts nothing', async () => {
+			expect(await moveFolderWith(older)).to.be.instanceOf(DriveKeyOutdatedError);
+			expect(uploadMetaData.called).to.be.false;
+		});
+
+		it('ArFSDAO movePrivateFolder lets the key driveKeyForWriting gives through to the post', async () => {
+			const error = await moveFolderWith(await dao.driveKeyForWriting(driveId, newest, owner));
+			expect(error).to.not.be.instanceOf(DriveKeyOutdatedError);
+			expect(uploadMetaData.calledOnce).to.be.true;
+		});
+
+		it('ArFSDAO movePrivateFile refuses file metadata encrypted under an older key, and posts nothing', async () => {
+			const writing = await dao.driveKeyForWriting(driveId, newest, owner);
+			expect(await moveFileWith(writing, older)).to.be.instanceOf(DriveKeyOutdatedError);
+			expect(uploadMetaData.called).to.be.false;
+		});
+
+		it('ArFSDAO movePrivateFile refuses the newest key without its key ID, and posts nothing', async () => {
+			const writing = await dao.driveKeyForWriting(driveId, newest, owner);
+			expect(await moveFileWith(writing, newest)).to.be.instanceOf(DriveKeyOutdatedError);
+			expect(uploadMetaData.called).to.be.false;
+		});
+
+		it('ArFSDAO movePrivateFile refuses a file read with an older key, and posts nothing', async () => {
+			expect(await moveFileWith(older, older)).to.be.instanceOf(DriveKeyOutdatedError);
+			expect(uploadMetaData.called).to.be.false;
+		});
+
+		it('ArFSDAO movePrivateFile lets file metadata under the key driveKeyForWriting gives through', async () => {
+			const writing = await dao.driveKeyForWriting(driveId, newest, owner);
+			const error = await moveFileWith(writing, writing);
+			expect(error).to.not.be.instanceOf(DriveKeyOutdatedError);
+			expect(uploadMetaData.calledOnce).to.be.true;
+		});
+
 		it('the web DAO lets folder data encrypted under the key driveKeyForWriting gives through to the post', async () => {
 			const { web, posted } = webDao();
 			const error = await createWith(web, await web.driveKeyForWriting(driveId, newest, owner));

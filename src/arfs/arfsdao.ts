@@ -213,8 +213,9 @@ import { DriveSignatureInfo, DriveSignatureType } from '../types/types';
 import { errorMessage } from '../utils/error_message';
 import { parseDriveSignatureType } from '../utils/common_browser';
 import { openDriveWithPassword } from './drive_key_candidates';
-import { DRIVE_KEY_ID_TAG } from './drive_key_versions';
+import { DRIVE_KEY_ID_TAG, driveKeyIdOf } from './drive_key_versions';
 import {
+	DriveKeyOutdatedError,
 	DrivePasswordChangedError,
 	RingDriveKey,
 	driveStateProtectionFor,
@@ -809,6 +810,17 @@ export class ArFSDAO extends ArFSDAOAnonymous implements IArFSDAO {
 		transactionData,
 		newParentFolderId
 	}: ArFSMoveParams<ArFSPrivateFile, ArFSPrivateFileMetadataTransactionData>): Promise<ArFSMovePrivateFileResult> {
+		const owner = await this.getDriveOwnerForFileId(originalMetaData.entityId);
+		// Encrypted already, and file metadata carries no drive key: its file key and key ID must be the
+		// ones the drive's newest key makes, which the key the file was read with leads to
+		const writing = await this.driveKeyForWriting(originalMetaData.driveId, originalMetaData.driveKey, owner);
+		const fileKey = await deriveFileKey(`${originalMetaData.fileId}`, writing);
+		if (
+			!fileKey.keyData.equals(transactionData.fileKey.keyData) ||
+			driveKeyIdOf(writing) !== transactionData.driveKeyId
+		) {
+			throw new DriveKeyOutdatedError(`${originalMetaData.driveId}`);
+		}
 		const { id, dataCaches, fastFinalityIndexes } = await this.uploadMetaData(
 			new ArFSPrivateFileMetaDataPrototype(
 				transactionData,
@@ -819,7 +831,6 @@ export class ArFSDAO extends ArFSDAOAnonymous implements IArFSDAO {
 			),
 			metaDataBaseReward
 		);
-		const owner = await this.getDriveOwnerForFileId(originalMetaData.entityId);
 		await this.forgetPrivateFile(originalMetaData.entityId, owner, originalMetaData.driveKey, [
 			transactionData.fileKey,
 			originalMetaData.fileKey
@@ -864,6 +875,9 @@ export class ArFSDAO extends ArFSDAOAnonymous implements IArFSDAO {
 		transactionData,
 		newParentFolderId
 	}: ArFSMoveParams<ArFSPrivateFolder, ArFSPrivateFolderTransactionData>): Promise<ArFSMovePrivateFolderResult> {
+		const owner = await this.getDriveOwnerForFolderId(originalMetaData.entityId);
+		// Encrypted already: refused unless with the drive's newest key, which a direct caller may not hold
+		await this.assertWritingKey(originalMetaData.driveId, transactionData.driveKey, owner);
 		const { id, dataCaches, fastFinalityIndexes } = await this.uploadMetaData(
 			new ArFSPrivateFolderMetaDataPrototype(
 				originalMetaData.driveId,
@@ -874,7 +888,6 @@ export class ArFSDAO extends ArFSDAOAnonymous implements IArFSDAO {
 			),
 			metaDataBaseReward
 		);
-		const owner = await this.getDriveOwnerForFolderId(originalMetaData.entityId);
 		this.caches.privateFolderCache.remove({
 			folderId: originalMetaData.entityId,
 			owner,

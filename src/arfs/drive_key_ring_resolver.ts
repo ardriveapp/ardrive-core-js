@@ -569,7 +569,8 @@ const originalDriveKeys = new WeakMap<DrivePasswordChangedError, DriveKey>();
 export class DrivePasswordChangedError extends Error {
 	/**
 	 * The drive's original key, which the password made: it reads what was written before the change, and
-	 * never writes (ArweaveFS.md: don't unlock the drive for writing). It is not a property of the error, so
+	 * never writes (ArweaveFS.md: don't unlock the drive for writing). A ring of that key alone, not whole:
+	 * writes refuse it unless the user ignores every record in `unopenedTxIds`. It is not a property of the error, so
 	 * it never appears when the error is printed, logged or serialized, `showHidden` included.
 	 */
 	get originalDriveKey(): DriveKey | undefined {
@@ -587,7 +588,20 @@ export class DrivePasswordChangedError extends Error {
 	) {
 		super(`The password of drive ${driveId} was changed. Use the new password.`);
 		this.name = 'DrivePasswordChangedError';
-		if (originalDriveKey) originalDriveKeys.set(this, originalDriveKey);
+		if (originalDriveKey) {
+			// A ring that is not whole, so a write refuses it before asking a gateway, which may lag and not
+			// list the records yet. Read paths take it as they take the plain key.
+			originalDriveKeys.set(
+				this,
+				new RingDriveKey(
+					DriveKeyRing.original(originalDriveKey.keyData),
+					false,
+					getDriveSignatureType(originalDriveKey),
+					getDriveKeyDerivation(originalDriveKey),
+					unopenedTxIds
+				)
+			);
+		}
 	}
 }
 
