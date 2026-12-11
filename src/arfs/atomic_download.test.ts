@@ -1,6 +1,17 @@
 import { expect } from 'chai';
 import { randomBytes } from 'crypto';
-import { existsSync, lstatSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'fs';
+import {
+	chmodSync,
+	existsSync,
+	lstatSync,
+	mkdtempSync,
+	readdirSync,
+	readFileSync,
+	rmSync,
+	statSync,
+	symlinkSync,
+	writeFileSync
+} from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { PassThrough, Readable } from 'stream';
@@ -188,5 +199,109 @@ describe('downloads are written whole or not at all', () => {
 		).write();
 		expect(lstatSync(link).isSymbolicLink()).to.be.true;
 		expect(readFileSync(real).equals(plaintext)).to.be.true;
+	});
+
+	/** Makes a symbolic link, or skips the test where the platform will not let it. */
+	function linkOrSkip(ctx: Mocha.Context, to: string, at: string): void {
+		try {
+			symlinkSync(to, at);
+		} catch {
+			// Windows needs developer mode or an elevated shell to make links
+			ctx.skip();
+		}
+	}
+
+	const publicEntity = { lastModifiedDate: 0 } as unknown as ArFSPublicFile;
+
+	it('a symbolic link to a file not yet there is kept, and the download creates that file', async function () {
+		const real = join(dir, 'real.bin');
+		const link = join(dir, 'link.bin');
+		linkOrSkip(this, real, link);
+		await new ArFSPublicFileToDownload(publicEntity, Readable.from([plaintext]), link).write();
+		expect(lstatSync(link).isSymbolicLink()).to.be.true;
+		expect(readFileSync(real).equals(plaintext)).to.be.true;
+	});
+
+	it('a loop of symbolic links fails the download and leaves the links as they were', async function () {
+		const a = join(dir, 'a.bin');
+		const b = join(dir, 'b.bin');
+		linkOrSkip(this, b, a);
+		linkOrSkip(this, a, b);
+		let error: NodeJS.ErrnoException | undefined;
+		try {
+			await new ArFSPublicFileToDownload(publicEntity, Readable.from([plaintext]), a).write();
+		} catch (e) {
+			error = e as NodeJS.ErrnoException;
+		}
+		expect(error?.code).to.equal('ELOOP');
+		expect(lstatSync(a).isSymbolicLink()).to.be.true;
+		expect(readdirSync(dir).sort()).to.deep.equal(['a.bin', 'b.bin']);
+	});
+
+	it('removeDownloadsInProgress called as the download starts still removes its temporary file', async () => {
+		const source = new PassThrough();
+		const writing = new ArFSPublicFileToDownload(publicEntity, source, join(dir, 'f.bin'))
+			.write()
+			.catch(() => undefined);
+		removeDownloadsInProgress(); // Before any file open could have settled
+		await new Promise((resolve) => setTimeout(resolve, 50));
+		expect(readdirSync(dir)).to.deep.equal([]);
+		source.destroy(new Error('interrupted'));
+		await writing;
+	});
+
+	it('a file that could not be written in place is not replaced', async () => {
+		const target = join(dir, 'locked.bin');
+		writeFileSync(target, 'keep me');
+		chmodSync(target, 0o444);
+		let error: NodeJS.ErrnoException | undefined;
+		try {
+			await new ArFSPublicFileToDownload(publicEntity, Readable.from([plaintext]), target).write();
+		} catch (e) {
+			error = e as NodeJS.ErrnoException;
+		} finally {
+			chmodSync(target, 0o644);
+		}
+		expect(error?.code).to.be.oneOf(['EACCES', 'EPERM']);
+		expect(readFileSync(target, 'utf8')).to.equal('keep me');
+		expect(readdirSync(dir)).to.deep.equal(['locked.bin']);
+	});
+
+	describe('permissions (POSIX)', () => {
+		before(function () {
+			if (process.platform === 'win32') this.skip();
+		});
+
+		it('a replaced file keeps its permissions, and its replacement is never more open while written', async () => {
+			const target = join(dir, 'private.bin');
+			writeFileSync(target, 'old');
+			chmodSync(target, 0o600);
+			const source = new PassThrough();
+			const writing = new ArFSPublicFileToDownload(publicEntity, source, target).write();
+			source.write(randomBytes(1024));
+			await new Promise((resolve) => setTimeout(resolve, 50));
+			const temp = readdirSync(dir).find((name) => name.endsWith('.download'));
+			expect(temp).to.not.be.undefined;
+			expect(statSync(join(dir, temp as string)).mode & 0o777).to.equal(0o600);
+			source.end(randomBytes(1024));
+			await writing;
+			expect(statSync(target).mode & 0o777).to.equal(0o600);
+		});
+
+		it('a replaced file that others may read stays that way', async () => {
+			const target = join(dir, 'shared.bin');
+			writeFileSync(target, 'old');
+			chmodSync(target, 0o640);
+			await new ArFSPublicFileToDownload(publicEntity, Readable.from([plaintext]), target).write();
+			expect(statSync(target).mode & 0o777).to.equal(0o640);
+		});
+
+		it('a new file gets the permissions a direct write would give it', async () => {
+			const target = join(dir, 'new.bin');
+			const direct = join(dir, 'direct.bin');
+			writeFileSync(direct, 'x');
+			await new ArFSPublicFileToDownload(publicEntity, Readable.from([plaintext]), target).write();
+			expect(statSync(target).mode & 0o777).to.equal(statSync(direct).mode & 0o777);
+		});
 	});
 });

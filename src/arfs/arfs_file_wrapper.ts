@@ -1,10 +1,15 @@
 import { randomBytes } from 'crypto';
 import {
+	accessSync,
+	chmodSync,
+	constants as fsConstants,
 	createWriteStream,
 	lstatSync,
 	mkdirSync,
+	openSync,
 	readdirSync,
 	readFileSync,
+	readlinkSync,
 	realpathSync,
 	rmSync,
 	Stats,
@@ -412,12 +417,38 @@ export function removeDownloadsInProgress(): void {
 	downloadsInProgress.clear();
 }
 
-/** The file a download replaces: what a symbolic link at [path] points to, so the link is kept. */
+/** Symbolic links followed before a target is given up on, as the operating systems do. */
+const maxSymlinkHops = 40;
+
+/**
+ * The file a download replaces: what a symbolic link at [path] points to, so the link is kept. A link to a
+ * file that does not exist yet gives that file, which the download then creates.
+ */
 function writeTargetOf(path: string): string {
+	let current = path;
+	for (let hops = 0; hops <= maxSymlinkHops; hops++) {
+		let isLink: boolean;
+		try {
+			isLink = lstatSync(current).isSymbolicLink();
+		} catch (error) {
+			const code = (error as NodeJS.ErrnoException).code;
+			if (code === 'ENOENT' || code === 'ENOTDIR') return current; // A new file: the download creates it
+			throw error;
+		}
+		if (!isLink) return current;
+		current = resolveAbsolutePath(realpathSync(dirname(current)), readlinkSync(current));
+	}
+	throw Object.assign(new Error(`ELOOP: too many symbolic links, '${path}'`), { code: 'ELOOP', path });
+}
+
+/** The permission bits of the file at [path], or undefined when there is none. */
+function permissionsOf(path: string): number | undefined {
 	try {
-		return lstatSync(path).isSymbolicLink() ? realpathSync(path) : path;
-	} catch {
-		return path;
+		return statSync(path).mode & 0o7777;
+	} catch (error) {
+		const code = (error as NodeJS.ErrnoException).code;
+		if (code === 'ENOENT' || code === 'ENOTDIR') return undefined;
+		throw error;
 	}
 }
 
@@ -439,14 +470,23 @@ export abstract class ArFSFileToDownload {
 	 */
 	protected async writeAtomically(transform?: Duplex): Promise<void> {
 		const target = writeTargetOf(this.localFilePath);
+		const existingPermissions = permissionsOf(target);
+		if (existingPermissions !== undefined) {
+			// A file that could not be written in place is not replaced either
+			accessSync(target, fsConstants.W_OK);
+		}
 		// A short name of its own, so any name the target can have still works
 		const tempPath = joinPath(dirname(target), `.ardrive-${randomBytes(8).toString('hex')}.download`);
+		// Created here, before anything else runs, so removeDownloadsInProgress always finds it. Replacing a
+		// file, it starts readable by its owner alone and takes that file's permissions before it moves.
+		const fd = openSync(tempPath, 'wx', existingPermissions === undefined ? 0o666 : 0o600);
 		downloadsInProgress.add(tempPath);
 		try {
-			const writeStream = createWriteStream(tempPath, { flags: 'wx' }); // TODO: wrap 'fs' in a browser-safe class
+			const writeStream = createWriteStream(tempPath, { fd }); // TODO: wrap 'fs' in a browser-safe class
 			await (transform
 				? pipelinePromise(this.dataStream, transform, writeStream)
 				: pipelinePromise(this.dataStream, writeStream));
+			if (existingPermissions !== undefined) chmodSync(tempPath, existingPermissions);
 			await renameWithRetry(tempPath, target);
 		} catch (error) {
 			try {
