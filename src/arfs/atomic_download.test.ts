@@ -323,6 +323,40 @@ describe('downloads are written whole or not at all', () => {
 		expect(readdirSync(dir)).to.deep.equal(['link.bin']);
 	});
 
+	it('a target path with a link and then .. writes its temporary file beside the real target', async function () {
+		// dir/a/jump -> ../b/sub, so dir/a/jump/../file.bin is dir/b/file.bin to the system
+		mkdirSync(join(dir, 'a'));
+		mkdirSync(join(dir, 'b', 'sub'), { recursive: true });
+		linkOrSkip(this, ['..', 'b', 'sub'].join(sep), join(dir, 'a', 'jump'));
+		const source = new PassThrough();
+		const writing = new ArFSPublicFileToDownload(
+			publicEntity,
+			source,
+			[dir, 'a', 'jump', '..', 'file.bin'].join(sep)
+		).write();
+		source.write(randomBytes(1024));
+		await new Promise((resolve) => setTimeout(resolve, 20));
+		expect(readdirSync(join(dir, 'b')).filter((n) => n.endsWith('.download'))).to.have.length(1);
+		expect(readdirSync(join(dir, 'a'))).to.deep.equal(['jump']);
+		source.end(randomBytes(1024));
+		await writing;
+		expect(readFileSync(join(dir, 'b', 'file.bin'))).to.have.length(2048);
+		expect(existsSync(join(dir, 'a', 'file.bin'))).to.be.false;
+	});
+
+	it('a link to a file not yet there gets no file until the download finishes', async function () {
+		const real = join(dir, 'real.bin');
+		linkOrSkip(this, real, join(dir, 'link.bin'));
+		const source = new PassThrough();
+		const writing = new ArFSPublicFileToDownload(publicEntity, source, join(dir, 'link.bin')).write();
+		source.write(randomBytes(1024));
+		await new Promise((resolve) => setTimeout(resolve, 20));
+		expect(existsSync(real)).to.be.false;
+		source.end(randomBytes(1024));
+		await writing;
+		expect(readFileSync(real)).to.have.length(2048);
+	});
+
 	it('removeDownloadsInProgress called as the download starts still removes its temporary file', async () => {
 		const source = new PassThrough();
 		const writing = new ArFSPublicFileToDownload(publicEntity, source, join(dir, 'f.bin'))

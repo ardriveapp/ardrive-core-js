@@ -2,7 +2,6 @@ import { randomBytes } from 'crypto';
 import {
 	accessSync,
 	chmodSync,
-	closeSync,
 	constants as fsConstants,
 	createWriteStream,
 	lstatSync,
@@ -10,12 +9,21 @@ import {
 	openSync,
 	readdirSync,
 	readFileSync,
+	readlinkSync,
 	realpathSync,
 	rmSync,
 	Stats,
 	statSync
 } from 'fs';
-import { basename, dirname, join as joinPath, relative as relativePath, resolve as resolveAbsolutePath } from 'path';
+import {
+	basename,
+	dirname,
+	isAbsolute,
+	join as joinPath,
+	relative as relativePath,
+	resolve as resolveAbsolutePath,
+	sep
+} from 'path';
 import { Duplex, pipeline, Readable } from 'stream';
 import { promisify } from 'util';
 import {
@@ -417,44 +425,41 @@ export function removeDownloadsInProgress(): void {
 	}
 }
 
-/** Where a download goes: the file it replaces, and whether this download created that file. */
-interface WriteTarget {
-	path: string;
-	created: boolean;
-}
+/** Symbolic links followed before a target is given up on, as the operating systems do. */
+const maxSymlinkHops = 40;
+
+/** A separator at the end of a path: what it names must be a folder. */
+const trailingSeparator = process.platform === 'win32' ? /[\\/]$/ : /\/$/;
 
 /**
- * The file a download replaces. A symbolic link at [path] is kept, and the file it points to is replaced. The
- * system resolves the link, never this code: `realpathSync.native` is the system's own resolution, which a
- * path computed here could miss (a `..` after a link, a target ending in `/.`, a backslash in a POSIX name).
- * A link to a file not there yet has the system create that file, empty, through the link, so it can be
- * resolved the same way; `created` says so, and a download that then fails removes it.
+ * The file a download replaces, in its real folder, so the temporary file sits beside it and the final
+ * rename stays on one file system. A symbolic link at [path] is kept, and the file it points to is replaced.
+ * The system resolves every folder on the way (`realpathSync.native`), so a `..` after a link goes where a
+ * direct write would go. Only the last part is looked at here: a link is followed, and a file not there yet
+ * is the file the download creates. Nothing is created before the download finishes.
  */
-function writeTargetOf(path: string): WriteTarget {
-	try {
-		if (!lstatSync(path).isSymbolicLink()) return { path, created: false };
-	} catch (error) {
-		const code = (error as NodeJS.ErrnoException).code;
-		if (code === 'ENOENT' || code === 'ENOTDIR') return { path, created: false }; // A new file
-		throw error;
+function writeTargetOf(path: string): string {
+	let current = path;
+	for (let hops = 0; hops <= maxSymlinkHops; hops++) {
+		const name = basename(current);
+		if (trailingSeparator.test(current) || name === '' || name === '.' || name === '..') {
+			throw Object.assign(new Error(`ENOTDIR: '${path}' names a folder, not a file`), { code: 'ENOTDIR', path });
+		}
+		const folder = realpathSync.native(dirname(current));
+		const candidate = joinPath(folder, name);
+		let isLink: boolean;
+		try {
+			isLink = lstatSync(candidate).isSymbolicLink();
+		} catch (error) {
+			if ((error as NodeJS.ErrnoException).code === 'ENOENT') return candidate; // A new file
+			throw error;
+		}
+		if (!isLink) return candidate;
+		const linkTarget = readlinkSync(candidate);
+		// Joined as text, not normalized: the next pass has the system resolve its folders
+		current = isAbsolute(linkTarget) ? linkTarget : `${folder}${sep}${linkTarget}`;
 	}
-	try {
-		return { path: realpathSync.native(path), created: false };
-	} catch (error) {
-		if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; // ELOOP, ENOTDIR, EACCES...
-	}
-	// 'a' creates the file the link names, and never empties one that appeared meanwhile
-	closeSync(openSync(path, 'a'));
-	return { path: realpathSync.native(path), created: true };
-}
-
-/** Removes the empty file at [path] that a download created through a link and could not fill. */
-function removeIfEmpty(path: string): void {
-	try {
-		if (statSync(path).size === 0) rmSync(path, { force: true });
-	} catch {
-		// Best effort: the download's own error is the one to report
-	}
+	throw Object.assign(new Error(`ELOOP: too many symbolic links, '${path}'`), { code: 'ELOOP', path });
 }
 
 /** The permission bits of the file at [path], or undefined when there is none. */
@@ -485,18 +490,18 @@ export abstract class ArFSFileToDownload {
 	 * {@link removeDownloadsInProgress} as it exits.
 	 */
 	protected async writeAtomically(transform?: Duplex): Promise<void> {
-		let target: WriteTarget | undefined;
+		let target: string;
 		let tempPath: string;
 		let fd: number;
 		try {
 			target = writeTargetOf(this.localFilePath);
-			const existing = permissionsOf(target.path) !== undefined;
+			const existing = permissionsOf(target) !== undefined;
 			if (existing) {
 				// A file that could not be written in place is not replaced either
-				accessSync(target.path, fsConstants.W_OK);
+				accessSync(target, fsConstants.W_OK);
 			}
 			// A short name of its own, so any name the target can have still works
-			tempPath = joinPath(dirname(target.path), `.ardrive-${randomBytes(8).toString('hex')}.download`);
+			tempPath = joinPath(dirname(target), `.ardrive-${randomBytes(8).toString('hex')}.download`);
 			// Created here, before anything else runs, so removeDownloadsInProgress always finds it. Replacing a
 			// file, it starts readable by its owner alone and takes that file's permissions before it moves.
 			fd = openSync(tempPath, 'wx', existing ? 0o600 : 0o666);
@@ -504,7 +509,6 @@ export abstract class ArFSFileToDownload {
 			// Refused before the streams were piped: nothing else closes them
 			this.dataStream.destroy();
 			transform?.destroy();
-			if (target?.created) removeIfEmpty(target.path);
 			throw error;
 		}
 		downloadsInProgress.add(tempPath);
@@ -515,9 +519,9 @@ export abstract class ArFSFileToDownload {
 				? pipelinePromise(this.dataStream, transform, writeStream)
 				: pipelinePromise(this.dataStream, writeStream));
 			// The permissions the target has now, not when the download began: one changed meanwhile is kept
-			const permissions = permissionsOf(target.path);
+			const permissions = permissionsOf(target);
 			if (permissions !== undefined) chmodSync(tempPath, permissions);
-			await renameWithRetry(tempPath, target.path);
+			await renameWithRetry(tempPath, target);
 			settled = true;
 		} catch (error) {
 			try {
@@ -526,7 +530,6 @@ export abstract class ArFSFileToDownload {
 			} catch {
 				// Left tracked, so removeDownloadsInProgress can try again. The download's own error is reported.
 			}
-			if (target.created) removeIfEmpty(target.path);
 			throw error;
 		} finally {
 			if (settled) downloadsInProgress.delete(tempPath);

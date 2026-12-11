@@ -42,12 +42,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   file in its target's folder and moved into place only once the download finishes. For a private file
   that means once its GCM tag verifies. Before, a file that failed the check stayed on disk, almost whole.
   A failed download leaves no file behind, and a file already at the target as it was. A symbolic link at
-  the target is kept, and the file it points to is replaced: the system resolves the link, as it would for
-  a direct write. A link to a file not there yet has that file created empty when the download starts, and
-  removed again if the download fails. On Windows the final rename is retried
-  briefly while another program holds the file open. A target another program keeps open fails the
+  the target is kept, and the file it points to is replaced. The system resolves the target's folders, as
+  it would for a direct write, and the temporary file sits beside the real target. On Windows the final
+  rename is retried briefly while another program holds the file open. A target another program keeps open fails the
   download; it used to be written over. A replaced file keeps its permissions, as they are when the
-  download finishes, and its replacement is readable by its owner alone while it is written. A file that could not be written in place is not
+  download finishes, and its replacement is readable by its owner alone while it is written. The
+  replacement is a new file, so it does not keep the old file's owner, ACLs or extended attributes: it
+  gets the ones any new file in that folder gets. A file that could not be written in place is not
   replaced either.
 - `ArFSPublicFileToDownload.write()` now resolves when the file is written, and rejects when the download
   fails. It used to resolve before writing finished, and a failure went unhandled. Public folder downloads
