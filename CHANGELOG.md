@@ -31,6 +31,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `parseEntityJson`, `MetadataNotJsonError` and `assertDriveCipher`, and the `EntityDecryptionError` and
   `EntityUnreadableError` exports from the Node entry point.
+- `removeDownloadsInProgress()` removes, synchronously, the temporary files of downloads still being
+  written. A process killed mid-download leaves its `.ardrive-<random>.download` file. The library
+  installs no signal handler, so an application that handles SIGINT or SIGTERM can call this before it
+  exits.
 
 ### Fixed
 
@@ -40,17 +44,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   A failed download leaves no file behind, and a file already at the target as it was. A symbolic link at
   the target is kept, and the file it points to is replaced. On Windows the final rename is retried
   briefly while another program holds the file open. A target another program keeps open fails the
-  download; it used to be written over.
+  download; it used to be written over. A replaced file keeps its permissions, and its replacement is
+  readable by its owner alone while it is written. A file that could not be written in place is not
+  replaced either.
 - `ArFSPublicFileToDownload.write()` now resolves when the file is written, and rejects when the download
   fails. It used to resolve before writing finished, and a failure went unhandled. Public folder downloads
   are now held to their concurrency limit, as private ones already were.
-
-### Added
-
-- `removeDownloadsInProgress()` removes, synchronously, the temporary files of downloads still being
-  written. A process killed mid-download leaves its `.ardrive-<random>.download` file. The library
-  installs no signal handler, so an application that handles SIGINT or SIGTERM can call this before it
-  exits.
 
 ## [5.3.0] - 2026-12-10
 
