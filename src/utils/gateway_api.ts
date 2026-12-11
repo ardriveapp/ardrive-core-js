@@ -370,11 +370,7 @@ export class GatewayAPI {
 				await response.body?.cancel();
 				return { status: response.status };
 			}
-			const declared = Number(response.headers.get('content-length') ?? NaN);
-			if (declared > maxBytes) {
-				controller.abort();
-				throw new TxDataTooLargeError(`${txId}`, maxBytes);
-			}
+			// The declared length is not trusted either way: only bytes received past the bound make a body too large
 			return {
 				status: 200,
 				data: Buffer.from(await readBoundedBody(response.body, maxBytes, () => controller.abort(), `${txId}`))

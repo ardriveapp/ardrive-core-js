@@ -119,20 +119,29 @@ describe('getTxDataBounded in a browser', () => {
 		expect(pulled).to.be.lessThan(10);
 	});
 
-	it('refuses a body whose declared length is past the bound without reading it', async () => {
+	it('a declared length past the bound is not taken as too large: the bytes received decide', async () => {
 		g.fetch = (async () =>
-			new Response(body(1_000_000), {
+			new Response(body(3), {
 				status: 200,
 				headers: { 'content-length': `${1024 * 1024 * 1024}` }
 			})) as typeof fetch;
+		expect((await gateway().getTxDataBounded(TX('c'), 4096)).length).to.equal(3072);
+	});
+
+	it('a body past the bound is refused once its bytes pass it, whatever length it declared', async () => {
+		g.fetch = (async () =>
+			new Response(body(1_000_000), {
+				status: 200,
+				headers: { 'content-length': '10' }
+			})) as typeof fetch;
 		let error: unknown;
 		try {
-			await gateway().getTxDataBounded(TX('c'), 4096);
+			await gateway().getTxDataBounded(TX('d'), 4096);
 		} catch (e) {
 			error = e;
 		}
 		expect(error).to.be.instanceOf(TxDataTooLargeError);
-		expect(pulled).to.be.lessThan(2);
+		expect(pulled).to.be.lessThan(10);
 	});
 
 	it('does not retry a 404, and retries a 503', async () => {
