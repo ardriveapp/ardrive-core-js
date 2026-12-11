@@ -273,6 +273,56 @@ describe('downloads are written whole or not at all', () => {
 		expect(readFileSync(join(dir, 'real', 'name.bin'), 'utf8')).to.equal('not this one');
 	});
 
+	it('a link through links that each hold a .. names the file the system would open', async function () {
+		// link -> outer/file, outer -> jump/../folder, jump -> a/b: the system opens a/folder/file
+		mkdirSync(join(dir, 'a', 'b'), { recursive: true });
+		mkdirSync(join(dir, 'a', 'folder'));
+		mkdirSync(join(dir, 'folder'));
+		writeFileSync(join(dir, 'folder', 'file'), 'not this one');
+		linkOrSkip(this, ['a', 'b'].join(sep), join(dir, 'jump'));
+		linkOrSkip(this, ['jump', '..', 'folder'].join(sep), join(dir, 'outer'));
+		linkOrSkip(this, ['outer', 'file'].join(sep), join(dir, 'link'));
+		await new ArFSPublicFileToDownload(publicEntity, Readable.from([plaintext]), join(dir, 'link')).write();
+		expect(readFileSync(join(dir, 'a', 'folder', 'file')).equals(plaintext)).to.be.true;
+		expect(readFileSync(join(dir, 'folder', 'file'), 'utf8')).to.equal('not this one');
+	});
+
+	it('a link whose target ends in /. fails as a direct write would, and replaces nothing', async function () {
+		if (process.platform === 'win32') this.skip();
+		writeFileSync(join(dir, 'file.bin'), 'keep me');
+		linkOrSkip(this, 'file.bin/.', join(dir, 'link.bin'));
+		let error: NodeJS.ErrnoException | undefined;
+		try {
+			await new ArFSPublicFileToDownload(publicEntity, Readable.from([plaintext]), join(dir, 'link.bin')).write();
+		} catch (e) {
+			error = e as NodeJS.ErrnoException;
+		}
+		expect(error?.code).to.equal('ENOTDIR');
+		expect(readFileSync(join(dir, 'file.bin'), 'utf8')).to.equal('keep me');
+		expect(readdirSync(dir).sort()).to.deep.equal(['file.bin', 'link.bin']);
+	});
+
+	it('a failed download through a link to a file not yet there leaves no file, and keeps the link', async function () {
+		const real = join(dir, 'real.bin');
+		const link = join(dir, 'link.bin');
+		linkOrSkip(this, real, link);
+		const failing = new Readable({
+			read() {
+				this.destroy(new Error('connection reset'));
+			}
+		});
+		let error: unknown;
+		try {
+			await new ArFSPublicFileToDownload(publicEntity, failing, link).write();
+		} catch (e) {
+			error = e;
+		}
+		expect(error).to.be.instanceOf(Error);
+		expect(existsSync(real)).to.be.false;
+		expect(lstatSync(link).isSymbolicLink()).to.be.true;
+		expect(readdirSync(dir)).to.deep.equal(['link.bin']);
+	});
+
 	it('removeDownloadsInProgress called as the download starts still removes its temporary file', async () => {
 		const source = new PassThrough();
 		const writing = new ArFSPublicFileToDownload(publicEntity, source, join(dir, 'f.bin'))
@@ -331,6 +381,41 @@ describe('downloads are written whole or not at all', () => {
 			chmodSync(target, 0o640);
 			await new ArFSPublicFileToDownload(publicEntity, Readable.from([plaintext]), target).write();
 			expect(statSync(target).mode & 0o777).to.equal(0o640);
+		});
+
+		it('permissions changed during the download are the ones the replacement takes', async () => {
+			const target = join(dir, 'changing.bin');
+			writeFileSync(target, 'old');
+			chmodSync(target, 0o644);
+			const source = new PassThrough();
+			const writing = new ArFSPublicFileToDownload(publicEntity, source, target).write();
+			source.write(randomBytes(1024));
+			await new Promise((resolve) => setTimeout(resolve, 20));
+			chmodSync(target, 0o600);
+			source.end(randomBytes(1024));
+			await writing;
+			expect(statSync(target).mode & 0o777).to.equal(0o600);
+		});
+
+		it('a temporary file that could not be removed stays tracked, so a later cleanup removes it', async () => {
+			const sub = join(dir, 'sub');
+			mkdirSync(sub);
+			const source = new PassThrough();
+			const writing = new ArFSPublicFileToDownload(publicEntity, source, join(sub, 'f.bin'))
+				.write()
+				.catch((e) => e);
+			source.write(randomBytes(1024));
+			await new Promise((resolve) => setTimeout(resolve, 20));
+			chmodSync(sub, 0o500); // Nothing in it can be removed now
+			try {
+				source.destroy(new Error('interrupted'));
+				expect(await writing).to.be.instanceOf(Error);
+				expect(readdirSync(sub)).to.have.length(1);
+			} finally {
+				chmodSync(sub, 0o700);
+			}
+			removeDownloadsInProgress();
+			expect(readdirSync(sub)).to.deep.equal([]);
 		});
 
 		it('a new file gets the permissions a direct write would give it', async () => {

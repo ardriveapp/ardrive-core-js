@@ -2,6 +2,7 @@ import { randomBytes } from 'crypto';
 import {
 	accessSync,
 	chmodSync,
+	closeSync,
 	constants as fsConstants,
 	createWriteStream,
 	lstatSync,
@@ -9,21 +10,12 @@ import {
 	openSync,
 	readdirSync,
 	readFileSync,
-	readlinkSync,
 	realpathSync,
 	rmSync,
 	Stats,
 	statSync
 } from 'fs';
-import {
-	basename,
-	dirname,
-	isAbsolute,
-	join as joinPath,
-	parse as parsePath,
-	relative as relativePath,
-	resolve as resolveAbsolutePath
-} from 'path';
+import { basename, dirname, join as joinPath, relative as relativePath, resolve as resolveAbsolutePath } from 'path';
 import { Duplex, pipeline, Readable } from 'stream';
 import { promisify } from 'util';
 import {
@@ -418,57 +410,51 @@ export function removeDownloadsInProgress(): void {
 	for (const tempPath of downloadsInProgress) {
 		try {
 			rmSync(tempPath, { force: true });
+			downloadsInProgress.delete(tempPath);
 		} catch {
-			// Best effort: the process is going away
+			// Kept, so a later call can try again
 		}
 	}
-	downloadsInProgress.clear();
 }
 
-/** Symbolic links followed before a target is given up on, as the operating systems do. */
-const maxSymlinkHops = 40;
-
-/**
- * The file a download replaces: what a symbolic link at [path] points to, so the link is kept. A link to a
- * file that does not exist yet gives that file, which the download then creates.
- */
-function writeTargetOf(path: string): string {
-	let current = path;
-	for (let hops = 0; hops <= maxSymlinkHops; hops++) {
-		let isLink: boolean;
-		try {
-			isLink = lstatSync(current).isSymbolicLink();
-		} catch (error) {
-			const code = (error as NodeJS.ErrnoException).code;
-			if (code === 'ENOENT' || code === 'ENOTDIR') return current; // A new file: the download creates it
-			throw error;
-		}
-		if (!isLink) return current;
-		current = referentOf(current);
-	}
-	throw Object.assign(new Error(`ELOOP: too many symbolic links, '${path}'`), { code: 'ELOOP', path });
+/** Where a download goes: the file it replaces, and whether this download created that file. */
+interface WriteTarget {
+	path: string;
+	created: boolean;
 }
 
 /**
- * The path the symbolic link at [linkPath] names, resolved as the operating system resolves it: each folder
- * on the way is resolved to its real path before a `..` after it is applied, so a `..` after a link leaves
- * the folder the link points to, not the link's own. The last part need not exist.
+ * The file a download replaces. A symbolic link at [path] is kept, and the file it points to is replaced. The
+ * system resolves the link, never this code: `realpathSync.native` is the system's own resolution, which a
+ * path computed here could miss (a `..` after a link, a target ending in `/.`, a backslash in a POSIX name).
+ * A link to a file not there yet has the system create that file, empty, through the link, so it can be
+ * resolved the same way; `created` says so, and a download that then fails removes it.
  */
-function referentOf(linkPath: string): string {
-	const target = readlinkSync(linkPath);
-	const root = isAbsolute(target) ? parsePath(target).root : '';
-	let folder = root ? root : realpathSync(dirname(linkPath));
-	const parts = target
-		.slice(root.length)
-		// A backslash is a separator on Windows only: on POSIX it can be part of a file name
-		.split(process.platform === 'win32' ? /[\\/]+/ : /\/+/)
-		.filter((part) => part !== '' && part !== '.');
-	if (parts.length === 0) return folder;
-	for (const part of parts.slice(0, -1)) {
-		folder = part === '..' ? dirname(folder) : realpathSync(joinPath(folder, part));
+function writeTargetOf(path: string): WriteTarget {
+	try {
+		if (!lstatSync(path).isSymbolicLink()) return { path, created: false };
+	} catch (error) {
+		const code = (error as NodeJS.ErrnoException).code;
+		if (code === 'ENOENT' || code === 'ENOTDIR') return { path, created: false }; // A new file
+		throw error;
 	}
-	const last = parts[parts.length - 1];
-	return last === '..' ? dirname(folder) : joinPath(folder, last);
+	try {
+		return { path: realpathSync.native(path), created: false };
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; // ELOOP, ENOTDIR, EACCES...
+	}
+	// 'a' creates the file the link names, and never empties one that appeared meanwhile
+	closeSync(openSync(path, 'a'));
+	return { path: realpathSync.native(path), created: true };
+}
+
+/** Removes the empty file at [path] that a download created through a link and could not fill. */
+function removeIfEmpty(path: string): void {
+	try {
+		if (statSync(path).size === 0) rmSync(path, { force: true });
+	} catch {
+		// Best effort: the download's own error is the one to report
+	}
 }
 
 /** The permission bits of the file at [path], or undefined when there is none. */
@@ -499,45 +485,51 @@ export abstract class ArFSFileToDownload {
 	 * {@link removeDownloadsInProgress} as it exits.
 	 */
 	protected async writeAtomically(transform?: Duplex): Promise<void> {
-		let target: string;
-		let existingPermissions: number | undefined;
+		let target: WriteTarget | undefined;
 		let tempPath: string;
 		let fd: number;
 		try {
 			target = writeTargetOf(this.localFilePath);
-			existingPermissions = permissionsOf(target);
-			if (existingPermissions !== undefined) {
+			const existing = permissionsOf(target.path) !== undefined;
+			if (existing) {
 				// A file that could not be written in place is not replaced either
-				accessSync(target, fsConstants.W_OK);
+				accessSync(target.path, fsConstants.W_OK);
 			}
 			// A short name of its own, so any name the target can have still works
-			tempPath = joinPath(dirname(target), `.ardrive-${randomBytes(8).toString('hex')}.download`);
+			tempPath = joinPath(dirname(target.path), `.ardrive-${randomBytes(8).toString('hex')}.download`);
 			// Created here, before anything else runs, so removeDownloadsInProgress always finds it. Replacing a
 			// file, it starts readable by its owner alone and takes that file's permissions before it moves.
-			fd = openSync(tempPath, 'wx', existingPermissions === undefined ? 0o666 : 0o600);
+			fd = openSync(tempPath, 'wx', existing ? 0o600 : 0o666);
 		} catch (error) {
 			// Refused before the streams were piped: nothing else closes them
 			this.dataStream.destroy();
 			transform?.destroy();
+			if (target?.created) removeIfEmpty(target.path);
 			throw error;
 		}
 		downloadsInProgress.add(tempPath);
+		let settled = false;
 		try {
 			const writeStream = createWriteStream(tempPath, { fd }); // TODO: wrap 'fs' in a browser-safe class
 			await (transform
 				? pipelinePromise(this.dataStream, transform, writeStream)
 				: pipelinePromise(this.dataStream, writeStream));
-			if (existingPermissions !== undefined) chmodSync(tempPath, existingPermissions);
-			await renameWithRetry(tempPath, target);
+			// The permissions the target has now, not when the download began: one changed meanwhile is kept
+			const permissions = permissionsOf(target.path);
+			if (permissions !== undefined) chmodSync(tempPath, permissions);
+			await renameWithRetry(tempPath, target.path);
+			settled = true;
 		} catch (error) {
 			try {
 				rmSync(tempPath, { force: true });
+				settled = true;
 			} catch {
-				// The download's own error is the one to report
+				// Left tracked, so removeDownloadsInProgress can try again. The download's own error is reported.
 			}
+			if (target.created) removeIfEmpty(target.path);
 			throw error;
 		} finally {
-			downloadsInProgress.delete(tempPath);
+			if (settled) downloadsInProgress.delete(tempPath);
 			this.setLastModifiedDate();
 		}
 	}
