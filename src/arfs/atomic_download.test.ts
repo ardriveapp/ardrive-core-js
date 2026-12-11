@@ -4,6 +4,7 @@ import {
 	chmodSync,
 	existsSync,
 	lstatSync,
+	mkdirSync,
 	mkdtempSync,
 	readdirSync,
 	readFileSync,
@@ -13,7 +14,7 @@ import {
 	writeFileSync
 } from 'fs';
 import { tmpdir } from 'os';
-import { join } from 'path';
+import { join, sep } from 'path';
 import { PassThrough, Readable } from 'stream';
 import { EntityKey } from '../types/entity_key';
 import { fileEncrypt } from '../utils/crypto';
@@ -238,6 +239,30 @@ describe('downloads are written whole or not at all', () => {
 		expect(readdirSync(dir).sort()).to.deep.equal(['a.bin', 'b.bin']);
 	});
 
+	it('a link through another link and then .. names the file the system would open', async function () {
+		// a/link -> jump/../file.bin, and a/jump -> ../b/sub: the link names b/file.bin, not a/file.bin
+		mkdirSync(join(dir, 'a'));
+		mkdirSync(join(dir, 'b', 'sub'), { recursive: true });
+		writeFileSync(join(dir, 'a', 'file.bin'), 'not this one');
+		writeFileSync(join(dir, 'b', 'file.bin'), 'old');
+		linkOrSkip(this, join('..', 'b', 'sub'), join(dir, 'a', 'jump'));
+		linkOrSkip(this, ['jump', '..', 'file.bin'].join(sep), join(dir, 'a', 'link'));
+		await new ArFSPublicFileToDownload(publicEntity, Readable.from([plaintext]), join(dir, 'a', 'link')).write();
+		expect(readFileSync(join(dir, 'b', 'file.bin')).equals(plaintext)).to.be.true;
+		expect(readFileSync(join(dir, 'a', 'file.bin'), 'utf8')).to.equal('not this one');
+		expect(lstatSync(join(dir, 'a', 'link')).isSymbolicLink()).to.be.true;
+	});
+
+	it('the same link to a file not yet there creates it where the system would', async function () {
+		mkdirSync(join(dir, 'a'));
+		mkdirSync(join(dir, 'b', 'sub'), { recursive: true });
+		linkOrSkip(this, join('..', 'b', 'sub'), join(dir, 'a', 'jump'));
+		linkOrSkip(this, ['jump', '..', 'file.bin'].join(sep), join(dir, 'a', 'link'));
+		await new ArFSPublicFileToDownload(publicEntity, Readable.from([plaintext]), join(dir, 'a', 'link')).write();
+		expect(readFileSync(join(dir, 'b', 'file.bin')).equals(plaintext)).to.be.true;
+		expect(existsSync(join(dir, 'a', 'file.bin'))).to.be.false;
+	});
+
 	it('removeDownloadsInProgress called as the download starts still removes its temporary file', async () => {
 		const source = new PassThrough();
 		const writing = new ArFSPublicFileToDownload(publicEntity, source, join(dir, 'f.bin'))
@@ -250,13 +275,14 @@ describe('downloads are written whole or not at all', () => {
 		await writing;
 	});
 
-	it('a file that could not be written in place is not replaced', async () => {
+	it('a file that could not be written in place is not replaced, and the download stream is closed', async () => {
 		const target = join(dir, 'locked.bin');
 		writeFileSync(target, 'keep me');
 		chmodSync(target, 0o444);
+		const source = new PassThrough();
 		let error: NodeJS.ErrnoException | undefined;
 		try {
-			await new ArFSPublicFileToDownload(publicEntity, Readable.from([plaintext]), target).write();
+			await new ArFSPublicFileToDownload(publicEntity, source, target).write();
 		} catch (e) {
 			error = e as NodeJS.ErrnoException;
 		} finally {
@@ -264,6 +290,7 @@ describe('downloads are written whole or not at all', () => {
 		}
 		expect(error?.code).to.be.oneOf(['EACCES', 'EPERM']);
 		expect(readFileSync(target, 'utf8')).to.equal('keep me');
+		expect(source.destroyed).to.be.true;
 		expect(readdirSync(dir)).to.deep.equal(['locked.bin']);
 	});
 

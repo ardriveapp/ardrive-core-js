@@ -15,7 +15,15 @@ import {
 	Stats,
 	statSync
 } from 'fs';
-import { basename, dirname, join as joinPath, relative as relativePath, resolve as resolveAbsolutePath } from 'path';
+import {
+	basename,
+	dirname,
+	isAbsolute,
+	join as joinPath,
+	parse as parsePath,
+	relative as relativePath,
+	resolve as resolveAbsolutePath
+} from 'path';
 import { Duplex, pipeline, Readable } from 'stream';
 import { promisify } from 'util';
 import {
@@ -436,9 +444,30 @@ function writeTargetOf(path: string): string {
 			throw error;
 		}
 		if (!isLink) return current;
-		current = resolveAbsolutePath(realpathSync(dirname(current)), readlinkSync(current));
+		current = referentOf(current);
 	}
 	throw Object.assign(new Error(`ELOOP: too many symbolic links, '${path}'`), { code: 'ELOOP', path });
+}
+
+/**
+ * The path the symbolic link at [linkPath] names, resolved as the operating system resolves it: each folder
+ * on the way is resolved to its real path before a `..` after it is applied, so a `..` after a link leaves
+ * the folder the link points to, not the link's own. The last part need not exist.
+ */
+function referentOf(linkPath: string): string {
+	const target = readlinkSync(linkPath);
+	const root = isAbsolute(target) ? parsePath(target).root : '';
+	let folder = root ? root : realpathSync(dirname(linkPath));
+	const parts = target
+		.slice(root.length)
+		.split(/[\\/]+/)
+		.filter((part) => part !== '' && part !== '.');
+	if (parts.length === 0) return folder;
+	for (const part of parts.slice(0, -1)) {
+		folder = part === '..' ? dirname(folder) : realpathSync(joinPath(folder, part));
+	}
+	const last = parts[parts.length - 1];
+	return last === '..' ? dirname(folder) : joinPath(folder, last);
 }
 
 /** The permission bits of the file at [path], or undefined when there is none. */
@@ -469,17 +498,28 @@ export abstract class ArFSFileToDownload {
 	 * {@link removeDownloadsInProgress} as it exits.
 	 */
 	protected async writeAtomically(transform?: Duplex): Promise<void> {
-		const target = writeTargetOf(this.localFilePath);
-		const existingPermissions = permissionsOf(target);
-		if (existingPermissions !== undefined) {
-			// A file that could not be written in place is not replaced either
-			accessSync(target, fsConstants.W_OK);
+		let target: string;
+		let existingPermissions: number | undefined;
+		let tempPath: string;
+		let fd: number;
+		try {
+			target = writeTargetOf(this.localFilePath);
+			existingPermissions = permissionsOf(target);
+			if (existingPermissions !== undefined) {
+				// A file that could not be written in place is not replaced either
+				accessSync(target, fsConstants.W_OK);
+			}
+			// A short name of its own, so any name the target can have still works
+			tempPath = joinPath(dirname(target), `.ardrive-${randomBytes(8).toString('hex')}.download`);
+			// Created here, before anything else runs, so removeDownloadsInProgress always finds it. Replacing a
+			// file, it starts readable by its owner alone and takes that file's permissions before it moves.
+			fd = openSync(tempPath, 'wx', existingPermissions === undefined ? 0o666 : 0o600);
+		} catch (error) {
+			// Refused before the streams were piped: nothing else closes them
+			this.dataStream.destroy();
+			transform?.destroy();
+			throw error;
 		}
-		// A short name of its own, so any name the target can have still works
-		const tempPath = joinPath(dirname(target), `.ardrive-${randomBytes(8).toString('hex')}.download`);
-		// Created here, before anything else runs, so removeDownloadsInProgress always finds it. Replacing a
-		// file, it starts readable by its owner alone and takes that file's permissions before it moves.
-		const fd = openSync(tempPath, 'wx', existingPermissions === undefined ? 0o666 : 0o600);
 		downloadsInProgress.add(tempPath);
 		try {
 			const writeStream = createWriteStream(tempPath, { fd }); // TODO: wrap 'fs' in a browser-safe class
