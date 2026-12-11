@@ -1,5 +1,29 @@
-import { createWriteStream, mkdirSync, readdirSync, readFileSync, Stats, statSync } from 'fs';
-import { basename, dirname, join as joinPath, relative as relativePath, resolve as resolveAbsolutePath } from 'path';
+import { randomBytes } from 'crypto';
+import {
+	accessSync,
+	chmodSync,
+	constants as fsConstants,
+	createWriteStream,
+	lstatSync,
+	mkdirSync,
+	openSync,
+	readdirSync,
+	readFileSync,
+	readlinkSync,
+	realpathSync,
+	rmSync,
+	Stats,
+	statSync
+} from 'fs';
+import {
+	basename,
+	dirname,
+	isAbsolute,
+	join as joinPath,
+	relative as relativePath,
+	resolve as resolveAbsolutePath,
+	sep
+} from 'path';
 import { Duplex, pipeline, Readable } from 'stream';
 import { promisify } from 'util';
 import {
@@ -22,6 +46,7 @@ import { ArFSPublicFileWithPaths, ArFSPublicFolderWithPaths } from './arfs_entit
 import { assertCustomMetaData, CustomMetaData } from '../types/custom_metadata_types';
 import { SourceUri } from '../types/types';
 import { defaultArweaveGatewayPath } from '../utils/constants';
+import { renameWithRetry } from '../utils/rename_with_retry';
 
 const pipelinePromise = promisify(pipeline);
 
@@ -380,6 +405,74 @@ export class ArFSFolderToUpload extends ArFSBaseEntityToUpload {
 	}
 }
 
+/** The temporary files of downloads being written. */
+const downloadsInProgress = new Set<string>();
+
+/**
+ * Removes the temporary file of every download still being written, synchronously. A download is written to
+ * a temporary file and moved into place only once complete and verified, so an interrupted one leaves its
+ * unverified part behind in that file. An application that handles SIGINT or SIGTERM can call this from its
+ * handler before it exits. The library installs no signal handler of its own.
+ */
+export function removeDownloadsInProgress(): void {
+	for (const tempPath of downloadsInProgress) {
+		try {
+			rmSync(tempPath, { force: true });
+			downloadsInProgress.delete(tempPath);
+		} catch {
+			// Kept, so a later call can try again
+		}
+	}
+}
+
+/** Symbolic links followed before a target is given up on, as the operating systems do. */
+const maxSymlinkHops = 40;
+
+/** A separator at the end of a path: what it names must be a folder. */
+const trailingSeparator = process.platform === 'win32' ? /[\\/]$/ : /\/$/;
+
+/**
+ * The file a download replaces, in its real folder, so the temporary file sits beside it and the final
+ * rename stays on one file system. A symbolic link at [path] is kept, and the file it points to is replaced.
+ * The system resolves every folder on the way (`realpathSync.native`), so a `..` after a link goes where a
+ * direct write would go. Only the last part is looked at here: a link is followed, and a file not there yet
+ * is the file the download creates. Nothing is created before the download finishes.
+ */
+function writeTargetOf(path: string): string {
+	let current = path;
+	for (let hops = 0; hops <= maxSymlinkHops; hops++) {
+		const name = basename(current);
+		if (trailingSeparator.test(current) || name === '' || name === '.' || name === '..') {
+			throw Object.assign(new Error(`ENOTDIR: '${path}' names a folder, not a file`), { code: 'ENOTDIR', path });
+		}
+		const folder = realpathSync.native(dirname(current));
+		const candidate = joinPath(folder, name);
+		let isLink: boolean;
+		try {
+			isLink = lstatSync(candidate).isSymbolicLink();
+		} catch (error) {
+			if ((error as NodeJS.ErrnoException).code === 'ENOENT') return candidate; // A new file
+			throw error;
+		}
+		if (!isLink) return candidate;
+		const linkTarget = readlinkSync(candidate);
+		// Joined as text, not normalized: the next pass has the system resolve its folders
+		current = isAbsolute(linkTarget) ? linkTarget : `${folder}${sep}${linkTarget}`;
+	}
+	throw Object.assign(new Error(`ELOOP: too many symbolic links, '${path}'`), { code: 'ELOOP', path });
+}
+
+/** The permission bits of the file at [path], or undefined when there is none. */
+function permissionsOf(path: string): number | undefined {
+	try {
+		return statSync(path).mode & 0o7777;
+	} catch (error) {
+		const code = (error as NodeJS.ErrnoException).code;
+		if (code === 'ENOENT' || code === 'ENOTDIR') return undefined;
+		throw error;
+	}
+}
+
 export abstract class ArFSFileToDownload {
 	constructor(
 		readonly fileEntity: ArFSPublicFile | ArFSPrivateFile,
@@ -388,6 +481,61 @@ export abstract class ArFSFileToDownload {
 	) {}
 
 	abstract write(): Promise<void>;
+
+	/**
+	 * Writes the download to a temporary file in the target's folder and moves it over [localFilePath] only
+	 * once the streams finish: for private GCM data, once the authentication tag has verified. A download
+	 * that fails leaves no file behind, and a file already at [localFilePath] as it was. A process that is
+	 * killed mid-download leaves its temporary file (`.ardrive-<random>.download`), unless it calls
+	 * {@link removeDownloadsInProgress} as it exits.
+	 */
+	protected async writeAtomically(transform?: Duplex): Promise<void> {
+		let target: string;
+		let tempPath: string;
+		let fd: number;
+		try {
+			target = writeTargetOf(this.localFilePath);
+			const existing = permissionsOf(target) !== undefined;
+			if (existing) {
+				// A file that could not be written in place is not replaced either
+				accessSync(target, fsConstants.W_OK);
+			}
+			// A short name of its own, so any name the target can have still works
+			tempPath = joinPath(dirname(target), `.ardrive-${randomBytes(8).toString('hex')}.download`);
+			// Created here, before anything else runs, so removeDownloadsInProgress always finds it. Replacing a
+			// file, it starts readable by its owner alone and takes that file's permissions before it moves.
+			fd = openSync(tempPath, 'wx', existing ? 0o600 : 0o666);
+		} catch (error) {
+			// Refused before the streams were piped: nothing else closes them
+			this.dataStream.destroy();
+			transform?.destroy();
+			throw error;
+		}
+		downloadsInProgress.add(tempPath);
+		let settled = false;
+		try {
+			const writeStream = createWriteStream(tempPath, { fd }); // TODO: wrap 'fs' in a browser-safe class
+			await (transform
+				? pipelinePromise(this.dataStream, transform, writeStream)
+				: pipelinePromise(this.dataStream, writeStream));
+			// The permissions the target has now, not when the download began: one changed meanwhile is kept
+			const permissions = permissionsOf(target);
+			if (permissions !== undefined) chmodSync(tempPath, permissions);
+			await renameWithRetry(tempPath, target);
+			settled = true;
+		} catch (error) {
+			try {
+				rmSync(tempPath, { force: true });
+				settled = true;
+			} catch {
+				// Left tracked, so removeDownloadsInProgress can try again. The download's own error is reported.
+			}
+			throw error;
+		} finally {
+			if (settled) downloadsInProgress.delete(tempPath);
+			this.setLastModifiedDate();
+		}
+	}
 
 	// FIXME: make it compatible with Windows
 	protected setLastModifiedDate = (): void => {
@@ -404,9 +552,7 @@ export class ArFSPublicFileToDownload extends ArFSFileToDownload {
 	}
 
 	async write(): Promise<void> {
-		const writeStream = createWriteStream(this.localFilePath); // TODO: wrap 'fs' in a browser-safe class
-		const writePromise = pipelinePromise(this.dataStream, writeStream);
-		writePromise.finally(this.setLastModifiedDate);
+		return this.writeAtomically();
 	}
 }
 
@@ -421,9 +567,7 @@ export class ArFSPrivateFileToDownload extends ArFSFileToDownload {
 	}
 
 	async write(): Promise<void> {
-		const writeStream = createWriteStream(this.localFilePath); // TODO: wrap 'fs' in a browser-safe class
-		const writePromise = pipelinePromise(this.dataStream, this.decryptingStream, writeStream);
-		return writePromise.finally(this.setLastModifiedDate);
+		return this.writeAtomically(this.decryptingStream);
 	}
 }
 
