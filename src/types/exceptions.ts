@@ -23,6 +23,20 @@ export class EntityDecryptionError extends Error {
 	}
 }
 
+/**
+ * AES256-CTR metadata that no key the reader holds decrypts to a JSON object. CTR has no authentication
+ * tag, so a wrong key gives garbage, not an error. Every CTR metadata entity a client wrote predates drive
+ * key versions, so it is under the drive's original key, which every reader holds: one that no key opens
+ * was relabelled or is corrupt. It is never reported as under a key the reader lacks
+ * (`DriveKeyNotHeldError`), and it never makes a drive read-only. Listings skip it as a decryption failure.
+ */
+export class EntityUnreadableError extends EntityDecryptionError {
+	constructor(entity = 'entity', cause?: unknown) {
+		super('AES256-CTR', entity, cause);
+		this.name = 'EntityUnreadableError';
+	}
+}
+
 // InvalidFileStateException
 export class InvalidFileStateException extends Error {
 	readonly missingProperties: string[];

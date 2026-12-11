@@ -1,4 +1,4 @@
-import { driveDecrypt } from '../../utils/crypto';
+import { driveDecrypt, parseEntityJson } from '../../utils/crypto';
 import { PrivateKeyData } from '../private_key_data';
 import {
 	CipherIV,
@@ -230,16 +230,20 @@ export class ArFSPrivateDriveBuilder extends ArFSDriveBuilder<ArFSPrivateDrive> 
 			const dataBuffer = Buffer.from(txData);
 			const cipherIV = this.cipherIV;
 			const cipher = this.cipher;
-			const { result: decryptedDriveBuffer } = await openWithDriveKey({
+			const { result: decryptedDriveJSON } = await openWithDriveKey({
 				gatewayApi: this.gatewayApi,
 				driveId: `${this.driveId}`,
 				owner: this.txOwner ?? (this.owner ? `${this.owner}` : undefined),
 				driveKey: this.driveKey,
 				hint: this.driveKeyIdTag,
-				attempt: (key) => driveDecrypt(cipherIV, key, dataBuffer, cipher)
+				cipher,
+				entity: 'drive',
+				attempt: async (key) =>
+					parseEntityJson<DriveMetaDataTransactionData>(
+						await driveDecrypt(cipherIV, key, dataBuffer, cipher),
+						cipher
+					)
 			});
-			const decryptedDriveString: string = BufferToString(decryptedDriveBuffer);
-			const decryptedDriveJSON: DriveMetaDataTransactionData = await JSON.parse(decryptedDriveString);
 
 			this.name = decryptedDriveJSON.name;
 			this.rootFolderId = EID(decryptedDriveJSON.rootFolderId);

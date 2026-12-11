@@ -1,4 +1,4 @@
-import { deriveFileKey, fileDecrypt } from '../../utils/crypto';
+import { CIPHER_AES_256_CTR, deriveFileKey, fileDecrypt, parseEntityJson } from '../../utils/crypto';
 import {
 	ArweaveAddress,
 	CipherIV,
@@ -18,7 +18,7 @@ import { BufferToString, extToMime } from '../../utils/common_browser';
 import { ArFSPublicFile, ArFSPrivateFile } from '../arfs_entities';
 import { ArFSFileOrFolderBuilder } from './arfs_builders';
 import { GatewayAPI } from '../../utils/gateway_api';
-import { FileBuilderValidation, InvalidFileStateException } from '../../types/exceptions';
+import { EntityUnreadableError, FileBuilderValidation, InvalidFileStateException } from '../../types/exceptions';
 import { openWithDriveKey } from '../drive_key_ring_resolver';
 import { unb64u } from '../drive_key_versions';
 import { EntityKey } from '../../types/entity_key';
@@ -204,6 +204,15 @@ export class ArFSPublicFileBuilder extends ArFSFileBuilder<ArFSPublicFile> {
 	}
 }
 
+/** Opens metadata with the one file key given. AES256-CTR that it doesn't open is unreadable. */
+async function openWithFileKey<T>(open: (key: FileKey) => Promise<T>, fileKey: FileKey, cipher?: string): Promise<T> {
+	try {
+		return await open(fileKey);
+	} catch (e) {
+		throw cipher === CIPHER_AES_256_CTR ? new EntityUnreadableError('file', e) : e;
+	}
+}
+
 export class ArFSPrivateFileBuilder extends ArFSFileBuilder<ArFSPrivateFile> {
 	cipher?: string;
 	cipherIV?: CipherIV;
@@ -267,9 +276,16 @@ export class ArFSPrivateFileBuilder extends ArFSFileBuilder<ArFSPrivateFile> {
 			const dataBuffer = Buffer.from(txData);
 			const cipherIV = this.cipherIV;
 			const cipher = this.cipher;
-			const open = async (key: FileKey) => ({ key, data: await fileDecrypt(cipherIV, key, dataBuffer, cipher) });
-			const { key: metaDataKey, data: decryptedFileBuffer } = this.fileKey
-				? await open(this.fileKey)
+			// A JSON object or the key didn't open it: CTR file metadata has no tag to say so
+			const open = async (key: FileKey) => ({
+				key,
+				json: parseEntityJson<FileMetaDataTransactionData>(
+					await fileDecrypt(cipherIV, key, dataBuffer, cipher),
+					cipher
+				)
+			});
+			const { key: metaDataKey, json: decryptedFileJSON } = this.fileKey
+				? await openWithFileKey(open, this.fileKey, cipher)
 				: (
 						await openWithDriveKey({
 							gatewayApi: this.gatewayApi,
@@ -277,11 +293,11 @@ export class ArFSPrivateFileBuilder extends ArFSFileBuilder<ArFSPrivateFile> {
 							owner: this.txOwner ?? (this.owner ? `${this.owner}` : undefined),
 							driveKey: this.driveKey,
 							hint: this.driveKeyIdTag,
+							cipher,
+							entity: 'file',
 							attempt: async (key) => open(await deriveFileKey(`${this.fileId}`, key))
 						})
 					).result;
-			const decryptedFileString: string = BufferToString(decryptedFileBuffer);
-			const decryptedFileJSON: FileMetaDataTransactionData = await JSON.parse(decryptedFileString);
 			// The data's own file key when the metadata was written under a newer drive key than the data.
 			const dataKey = typeof decryptedFileJSON.dataKey === 'string' ? decryptedFileJSON.dataKey : undefined;
 			const fileKey = dataKey ? new EntityKey(Buffer.from(unb64u(dataKey))) : metaDataKey;

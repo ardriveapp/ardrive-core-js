@@ -9,7 +9,8 @@ import {
 	driveDecrypt,
 	driveEncrypt,
 	fileDecrypt,
-	fileEncrypt
+	fileEncrypt,
+	parseEntityJson
 } from './crypto';
 
 // Regression coverage for the AES-256-CTR interop fix (ardrive-web writes AES256-CTR for
@@ -46,25 +47,20 @@ describe('AES-256-CTR private-entity decryption — ardrive-web interop [aes-ctr
 		expect(counter.subarray(12).equals(Buffer.alloc(4))).to.equal(true);
 	});
 
-	it('aesCtrInitialCounterFromIv passes a 16-byte IV through unchanged', () => {
-		const sixteen = Buffer.alloc(16, 7);
-		expect(aesCtrInitialCounterFromIv(sixteen).equals(sixteen)).to.equal(true);
+	// A 16-byte IV would be taken as the whole counter block, letting relabelled GCM data decrypt with its
+	// tag never checked. ArweaveFS.md defines only the 12-byte IV, and no client writes 16.
+	it('refuses a 16-byte Cipher-IV', () => {
+		expect(() => aesCtrInitialCounterFromIv(Buffer.alloc(16, 7))).to.throw(RangeError, /must be 12 bytes, got 16/);
 	});
 
 	// CTR is unauthenticated: silently zero-padding/truncating a malformed Cipher-IV to 16 bytes
 	// would produce corrupted plaintext with NO error. The guard must reject bad lengths loudly.
 	it('rejects a malformed 10-byte Cipher-IV with a RangeError (no silent zero-pad)', () => {
-		expect(() => aesCtrInitialCounterFromIv(Buffer.alloc(10, 5))).to.throw(
-			RangeError,
-			/must be 12 or 16 bytes, got 10/
-		);
+		expect(() => aesCtrInitialCounterFromIv(Buffer.alloc(10, 5))).to.throw(RangeError, /must be 12 bytes, got 10/);
 	});
 
 	it('rejects a malformed 20-byte Cipher-IV with a RangeError (no silent truncation)', () => {
-		expect(() => aesCtrInitialCounterFromIv(Buffer.alloc(20, 5))).to.throw(
-			RangeError,
-			/must be 12 or 16 bytes, got 20/
-		);
+		expect(() => aesCtrInitialCounterFromIv(Buffer.alloc(20, 5))).to.throw(RangeError, /must be 12 bytes, got 20/);
 	});
 
 	it('decrypts the golden AES-256-CTR ciphertext back to the exact plaintext (buffer path)', async () => {
@@ -91,11 +87,43 @@ describe('AES-256-CTR private-entity decryption — ardrive-web interop [aes-ctr
 		expect(decrypted.subarray(-2).toString('utf8')).to.equal('!!');
 	});
 
-	it('driveDecrypt also honors the CTR cipher tag', async () => {
+	// Drive entities and drive signatures were only ever written with GCM. The Cipher tag is not
+	// authenticated, so a CTR tag here is refused rather than allowed to switch the tag check off.
+	it('driveDecrypt refuses a CTR cipher tag', async () => {
 		const driveKey = new EntityKey(fileKeyData);
-		const decrypted = await driveDecrypt(cipherIV, driveKey, goldenCiphertext, CIPHER_AES_256_CTR);
-		expect(decrypted.equals(plaintext)).to.equal(true);
+		let thrown: unknown;
+		try {
+			await driveDecrypt(cipherIV, driveKey, goldenCiphertext, CIPHER_AES_256_CTR);
+		} catch (e) {
+			thrown = e;
+		}
+		expect(thrown).to.be.instanceOf(EntityDecryptionError);
+		expect((thrown as EntityDecryptionError).cipher).to.equal(CIPHER_AES_256_CTR);
 	});
+
+	it('driveDecrypt refuses GCM drive data relabelled as CTR', async () => {
+		const driveKey = new EntityKey(fileKeyData);
+		const enc = await driveEncrypt(driveKey, Buffer.from('{"name":"d","rootFolderId":"x"}'));
+		let thrown: unknown;
+		try {
+			await driveDecrypt(enc.cipherIV, driveKey, enc.data, CIPHER_AES_256_CTR);
+		} catch (e) {
+			thrown = e;
+		}
+		expect(thrown).to.be.instanceOf(EntityDecryptionError);
+	});
+});
+
+describe('parseEntityJson [aes-ctr]', () => {
+	it('returns a JSON object', () => {
+		expect(parseEntityJson(Buffer.from('{"name":"a"}'))).to.deep.equal({ name: 'a' });
+	});
+
+	for (const text of ['[1,2]', 'null', '"text"', '7', 'not json', '\u0000ÿ']) {
+		it(`throws a SyntaxError for ${JSON.stringify(text)}`, () => {
+			expect(() => parseEntityJson(Buffer.from(text, 'latin1'))).to.throw(SyntaxError);
+		});
+	}
 });
 
 describe('AES-256-GCM decryption is unchanged (no interop regression) [aes-ctr]', () => {

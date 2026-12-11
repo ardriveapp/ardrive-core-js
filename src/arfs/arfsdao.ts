@@ -90,8 +90,10 @@ import {
 	CIPHER_AES_256_GCM,
 	deriveDriveKey,
 	deriveFileKey,
+	assertDriveCipher,
 	driveDecrypt,
-	fileDecrypt
+	fileDecrypt,
+	parseEntityJson
 } from '../utils/crypto';
 import {
 	DEFAULT_APP_NAME,
@@ -2420,6 +2422,10 @@ export class ArFSDAO extends ArFSDAOAnonymous implements IArFSDAO {
 			data = await this.gatewayApi.getTxData(TxID(node.id));
 		}
 
+		// The drive entity the password is tried on is GCM only: any other tag is not a verdict on the password.
+		// Checked here, not up front: a drive whose password was changed opens through its records above, so a
+		// relabelled newest entity can't stop it.
+		assertDriveCipher(cipher);
 		const opened = await openDriveWithPassword({
 			password,
 			wallet,
@@ -3084,7 +3090,8 @@ export class ArFSDAO extends ArFSDAOAnonymous implements IArFSDAO {
 				return this.caches.privateFileCache.put(cacheKey, Promise.resolve(file));
 			} catch (e) {
 				// Match the full-replay path's skip semantics so the entity SET is identical.
-				if (e instanceof InvalidFileStateException) {
+				// SyntaxError: the metadata decrypted but is not JSON (MetadataNotJsonError).
+				if (e instanceof SyntaxError || e instanceof InvalidFileStateException) {
 					console.error(`Error building file. Skipping... Error: ${e}`);
 					return null;
 				}
@@ -3196,25 +3203,39 @@ export class ArFSDAO extends ArFSDAOAnonymous implements IArFSDAO {
 				if (!cipherIV) {
 					throw new Error(`${node.id} has no Cipher-IV`);
 				}
-				const isFile = tag('Entity-Type') === 'file';
+				const entityType = tag('Entity-Type');
 				const hint = tag(DRIVE_KEY_ID_TAG)?.toLowerCase();
-				// Each entity opens with the key it names; a drive whose password never changed only has one
+				// Each entity opens with the key it names; a drive whose password never changed only has one.
+				// Drive entities are GCM only; folder and file metadata may be legacy CTR, so a key opens one
+				// only if it decrypts to a JSON object.
 				const { result, version } = await openWithDriveKey({
 					gatewayApi: this.gatewayApi,
 					driveId: `${driveId}`,
 					owner: `${owner}`,
 					driveKey: writeKey,
 					hint,
+					cipher,
+					entity: entityType,
 					attempt: async (key) =>
-						isFile
-							? fileDecrypt(cipherIV, await deriveFileKey(tag('File-Id') ?? '', key), data, cipher)
-							: driveDecrypt(cipherIV, key, data, cipher)
+						parseEntityJson(
+							entityType === 'file'
+								? await fileDecrypt(
+										cipherIV,
+										await deriveFileKey(tag('File-Id') ?? '', key),
+										data,
+										cipher
+									)
+								: entityType === 'folder'
+									? await fileDecrypt(cipherIV, key, data, cipher)
+									: await driveDecrypt(cipherIV, key, data, cipher),
+							cipher
+						)
 				});
 				// The row records the tag, so a row opened by a key its tag doesn't name would be read with the wrong one
 				if (version?.tagValue !== (hint === 'original' ? undefined : hint)) {
 					throw new Error(`${node.id} is under drive key ${version?.id}, not the one its tag names`);
 				}
-				return JSON.parse(result.toString('utf8'));
+				return result;
 			})
 		});
 	}

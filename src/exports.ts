@@ -37,6 +37,7 @@ export {
 	DriveKeyRecordsUnreadError,
 	DrivePasswordChangedError
 } from './arfs/drive_key_ring_resolver';
+export { EntityDecryptionError, EntityUnreadableError } from './types/exceptions';
 
 // Community
 export * from './community/ardrive_community_oracle';
