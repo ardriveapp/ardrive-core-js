@@ -263,6 +263,18 @@ describe('metadata cipher rules', () => {
 		expect(await error(() => readFile(n, k1))).to.be.instanceOf(EntityUnreadableError);
 	});
 
+	it('CTR metadata naming a key, with no owner to read records for, is unreadable when the key given fails', async () => {
+		const fileKey = await deriveFileKey(fileId, asDriveKey(k1));
+		const gcm = await fileEncrypt(fileKey, fileJson);
+		const n = node('no-owner-hint', 'file', { name: 'File-Id', value: fileId }, { ...gcm, cipher: 'AES256-CTR' }, [
+			{ name: 'Drive-Key-Id', value: k1Id }
+		]);
+		delete (n as { owner?: unknown }).owner;
+		const e = await error(() => readFile(n, k1));
+		expect(e).to.be.instanceOf(EntityUnreadableError);
+		expect(e).to.not.be.instanceOf(DriveKeyNotHeldError);
+	});
+
 	it('the web build lists the files it can open and skips one relabelled AES256-CTR', async () => {
 		const good = await legacyCtrFile();
 		const otherId = '0bad0000-0000-4000-8000-000000000001';
