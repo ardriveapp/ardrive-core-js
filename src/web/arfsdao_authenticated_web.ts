@@ -37,7 +37,7 @@ import {
 } from '../types';
 import { buildQuery, DESCENDING_ORDER } from '../utils/query';
 import { parseDriveSignatureType } from '../utils/common_browser';
-import { driveDecrypt } from '../utils/crypto';
+import { assertDriveCipher, driveDecrypt } from '../utils/crypto';
 import { openDriveWithSignerPassword } from './crypto_web';
 import {
 	ArFSPrivateDrive,
@@ -53,7 +53,7 @@ import { ArFSPrivateFileBuilder } from '../arfs/arfs_builders/arfs_file_builders
 import { FolderHierarchy } from '../arfs/folder_hierarchy';
 import { keepLatestRevisions } from '../utils/filter_methods';
 import { SeparatedFolderHierarchy } from '../types/arfsdao_types';
-import { InvalidFileStateException } from '../types/exceptions';
+import { EntityDecryptionError, InvalidFileStateException } from '../types/exceptions';
 
 /**
  * Authenticated DAO for browser that uses signer instead of wallet
@@ -241,6 +241,8 @@ export class ArFSDAOAuthenticatedWeb extends ArFSDAOAuthenticatedBase {
 			throw new Error('Target private drive has no "Cipher-IV" tag!');
 		}
 		const cipher = tag('Cipher') ?? undefined;
+		// A drive entity is GCM only: any other tag is not a verdict on the password
+		assertDriveCipher(cipher);
 
 		const signatureInfo = await this.getDriveSignatureInfo(driveId, owner);
 		const data = await this.gatewayApi.getTxData(TxID(node.id));
@@ -339,8 +341,8 @@ export class ArFSDAOAuthenticatedWeb extends ArFSDAOAuthenticatedBase {
 						const folder = await folderBuilder.build(node);
 						return folder;
 					} catch (e) {
-						// If the folder is broken, skip it
-						if (e instanceof SyntaxError) {
+						// If the folder is broken or can't be decrypted, skip it, as the Node listing does
+						if (e instanceof SyntaxError || e instanceof EntityDecryptionError) {
 							console.error(`Error building folder. Skipping... Error: ${e}`);
 							return null;
 						}
@@ -399,7 +401,11 @@ export class ArFSDAOAuthenticatedWeb extends ArFSDAOAuthenticatedBase {
 						const file = await fileBuilder.build(node);
 						return file;
 					} catch (e) {
-						if (e instanceof InvalidFileStateException) {
+						if (
+							e instanceof InvalidFileStateException ||
+							e instanceof SyntaxError ||
+							e instanceof EntityDecryptionError
+						) {
 							console.error(`Error building file. Skipping... Error: ${e}`);
 							return null;
 						}

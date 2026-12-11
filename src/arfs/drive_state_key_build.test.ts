@@ -226,9 +226,10 @@ describe('building a private drive state with key versions', () => {
 	});
 
 	// ArDrive web 2.15 to 2.19 wrote some folder metadata with AES256-CTR (a 12-byte IV, no tag), always
-	// under the original key. A key opens it only if it decrypts to a JSON object, so the newest key's
-	// garbage doesn't count, and folders are not held to the drive entity's GCM-only rule.
-	it('a legacy AES256-CTR folder under the original key builds with the newest key', async () => {
+	// under the original key. Folders are decrypted as folder metadata, not held to the drive entity's
+	// GCM-only rule. (With no Drive-Key-Id the original key is tried first, so this guards the folder's
+	// cipher rule, not the trial order: the cipher_rules tests cover that.)
+	it('a legacy AES256-CTR folder is decrypted as folder metadata, not under the drive-only GCM rule', async () => {
 		const iv = randomBytes(12);
 		const c = createCipheriv('aes-256-ctr', Buffer.from(k0.bytes), Buffer.concat([iv, Buffer.alloc(4)]));
 		const folder = nodes.others[0];

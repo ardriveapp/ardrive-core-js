@@ -90,6 +90,7 @@ import {
 	CIPHER_AES_256_GCM,
 	deriveDriveKey,
 	deriveFileKey,
+	assertDriveCipher,
 	driveDecrypt,
 	fileDecrypt,
 	parseEntityJson
@@ -2384,6 +2385,8 @@ export class ArFSDAO extends ArFSDAOAnonymous implements IArFSDAO {
 			throw new Error('Target private drive has no "Cipher-IV" tag!');
 		}
 		let cipher = tag('Cipher') ?? undefined;
+		// A drive entity is GCM only: any other tag is not a verdict on the password
+		assertDriveCipher(cipher);
 
 		const signatureInfo = await this.getDriveSignatureInfo(driveId, owner);
 
@@ -2416,6 +2419,7 @@ export class ArFSDAO extends ArFSDAOAnonymous implements IArFSDAO {
 			const firstTag = (name: string) => first.tags.find((t) => t.name === name)?.value;
 			cipherIV = firstTag(gqlTagNameRecord.cipherIv) ?? cipherIV;
 			cipher = firstTag('Cipher') ?? undefined;
+			assertDriveCipher(cipher);
 			data = await this.gatewayApi.getTxData(TxID(first.id));
 		} else {
 			data = await this.gatewayApi.getTxData(TxID(node.id));

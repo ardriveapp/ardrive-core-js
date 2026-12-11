@@ -303,6 +303,18 @@ export async function getFileAndEncrypt(fileKey: FileKey, filePath: string): Pro
 }
 
 /**
+ * Refuses a drive entity whose `Cipher` tag is not AES256-GCM, before any password is tried: such an entity
+ * can't open under any key, and the failure must not read as a wrong password. Absent or empty is legacy GCM.
+ *
+ * @throws {EntityDecryptionError} naming the cipher
+ */
+export function assertDriveCipher(cipher: string | undefined): void {
+	if (cipher && cipher !== CIPHER_AES_256_GCM) {
+		throw new EntityDecryptionError(cipher, 'drive');
+	}
+}
+
+/**
  * Decrypts data under a drive key: drive entities, and the drive signature. AES256-GCM only: no client has
  * written either with CTR, and accepting a CTR tag here let a gateway switch off the check that tells a
  * right password from a wrong one. Throws {@link EntityDecryptionError} for a CTR tag or a failed tag.

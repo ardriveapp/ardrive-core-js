@@ -1,13 +1,16 @@
 import { expect } from 'chai';
 import { createCipheriv, randomBytes } from 'crypto';
+import * as sinon from 'sinon';
 import { restore, stub } from 'sinon';
 import { fakeArweave } from '../../tests/stubs';
-import { DriveSignatureType, EID, GQLNodeInterface, GQLTransactionsResultInterface } from '../types';
+import { ADDR, DriveSignatureType, EID, GQLNodeInterface, GQLTransactionsResultInterface } from '../types';
+import { ArweaveSigner } from '@dha-team/arbundles';
+import { ArFSDAOAuthenticatedWeb } from '../web/arfsdao_authenticated_web';
 import { EntityKey, VersionedDriveKey } from '../types/entity_key';
 import { EntityDecryptionError, EntityUnreadableError } from '../types/exceptions';
 import { gatewayUrlForArweave, readJWKFile } from '../utils/common';
 import { deriveDriveKey, deriveFileKey, driveEncrypt, fileEncrypt } from '../utils/crypto';
-import { clearStretchedPasswordCache } from '../utils/drive_key_argon2id';
+import { argon2idRunCount, clearStretchedPasswordCache } from '../utils/drive_key_argon2id';
 import { JWKWallet } from '../jwk_wallet';
 import { ArFSDAO } from './arfsdao';
 import { GatewayAPI } from '../utils/gateway_api';
@@ -235,6 +238,43 @@ describe('metadata cipher rules', () => {
 		});
 	});
 
+	it('the web build lists the folders it can open and skips one relabelled AES256-CTR', async () => {
+		const good = node(
+			'good-folder',
+			'folder',
+			{ name: 'Folder-Id', value: folderId },
+			await fileEncrypt(asDriveKey(k0), folderJson)
+		);
+		const gcm = await fileEncrypt(asDriveKey(k0), Buffer.from(JSON.stringify({ name: 'relabelled' })));
+		const bad = node(
+			'bad-folder',
+			'folder',
+			{ name: 'Folder-Id', value: '0bad0000-0000-4000-8000-000000000000' },
+			{
+				...gcm,
+				cipher: 'AES256-CTR'
+			}
+		);
+		(gatewayApi.gqlRequest as sinon.SinonStub).callsFake(async ({ query }: { query: string }) =>
+			query.includes('"drive-key"')
+				? recordNodes
+				: { pageInfo: { hasNextPage: false }, edges: [good, bad].map((n) => ({ cursor: n.id, node: n })) }
+		);
+		(gatewayApi.getTxData as sinon.SinonStub).callsFake(
+			async (txId: unknown) => entityData.get(`${txId}`) ?? Buffer.from(sealed.data)
+		);
+		const web = new ArFSDAOAuthenticatedWeb(
+			new ArweaveSigner((readJWKFile('./test_wallet.json') as JWKWallet).getPrivateKey()),
+			gatewayApi
+		);
+		const folders = await web.getAllFoldersOfPrivateDrive({
+			driveId: EID(driveId),
+			driveKey: asDriveKey(k1),
+			owner: ADDR('O'.repeat(43))
+		});
+		expect(folders.map((f) => f.name)).to.deep.equal(['legacy folder']);
+	});
+
 	describe('drive entities are AES256-GCM only', () => {
 		async function readDrive(cipher: string) {
 			const enc = await driveEncrypt(
@@ -312,15 +352,35 @@ describe('the drive password check and a relabelled drive entity', function () {
 		expect(await dao.getPrivateDriveKey(EID(driveId), 'the right password')).to.be.instanceOf(EntityKey);
 	});
 
-	it('a wrong password is refused when the drive entity is relabelled AES256-CTR', async () => {
+	// Neither password is let in, and neither is called wrong: a drive entity tagged CTR can't open under any
+	// key, so the check refuses it before any password is tried, without running Argon2id.
+	for (const password of ['a wrong password', 'the right password']) {
+		it(`${password === 'a wrong password' ? 'a wrong' : 'the right'} password meets a cipher error, not a verdict, when the drive entity is relabelled AES256-CTR`, async () => {
+			const dao = await daoServing('AES256-CTR');
+			const runs = argon2idRunCount();
+			let e: unknown;
+			try {
+				await dao.getPrivateDriveKey(EID(driveId), password);
+			} catch (err) {
+				e = err;
+			}
+			expect(e).to.be.instanceOf(EntityDecryptionError);
+			expect((e as EntityDecryptionError).cipher).to.equal('AES256-CTR');
+			expect((e as Error).message).to.not.include('Incorrect password');
+			expect(argon2idRunCount()).to.equal(runs);
+		});
+	}
+
+	it('the web build refuses a relabelled drive entity the same way', async () => {
 		const dao = await daoServing('AES256-CTR');
+		const gatewayApi = (dao as unknown as { gatewayApi: GatewayAPI }).gatewayApi;
+		const web = new ArFSDAOAuthenticatedWeb(new ArweaveSigner(wallet.getPrivateKey()), gatewayApi);
 		let e: unknown;
 		try {
-			await dao.getPrivateDriveKey(EID(driveId), 'a wrong password');
+			await web.getPrivateDriveKey(EID(driveId), 'the right password', ADDR(`${await wallet.getAddress()}`));
 		} catch (err) {
 			e = err;
 		}
-		expect(e).to.be.instanceOf(Error);
-		expect((e as Error).message).to.include('Incorrect password');
+		expect(e).to.be.instanceOf(EntityDecryptionError);
 	});
 });

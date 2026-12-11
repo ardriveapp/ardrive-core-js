@@ -14,19 +14,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   GCM tag being checked, so a gateway could make the drive password check accept a wrong password. The
   rules now follow ArweaveFS.md, "Ciphers":
     - Drive entities and drive signatures are AES256-GCM only (`driveDecrypt`). No client has written
-      either with CTR.
+      either with CTR. `getPrivateDriveKey` (Node and web) refuses a drive entity tagged otherwise with
+      `EntityDecryptionError` before trying the password, so neither password is let in or called wrong.
     - File and folder metadata may be AES256-GCM, or AES256-CTR with a 12-byte IV, which ArDrive web 2.15
       to 2.19 wrote in 2023. A key opens CTR metadata only if it decrypts to a JSON object, and every key
       on the drive's ring is tried.
     - CTR metadata that no key opens throws the new `EntityUnreadableError`, a subclass of
-      `EntityDecryptionError` that listings skip and report. It is never `DriveKeyNotHeldError`, whatever
-      its `Drive-Key-Id` says, so a relabelled entity can't make a drive look changed.
+      `EntityDecryptionError` that listings skip and report, the web build's included. It is never
+      `DriveKeyNotHeldError`, whatever its `Drive-Key-Id` says, so a relabelled entity can't make a
+      drive look changed.
     - An AES256-CTR `Cipher-IV` must be 12 bytes. A 16-byte one, which no client writes, is refused.
 
 ### Added
 
-- `parseEntityJson`, and the `EntityDecryptionError` and `EntityUnreadableError` exports from the Node entry
-  point.
+- `parseEntityJson` and `assertDriveCipher`, and the `EntityDecryptionError` and
+  `EntityUnreadableError` exports from the Node entry point.
 
 ## [5.3.0] - 2026-12-10
 
