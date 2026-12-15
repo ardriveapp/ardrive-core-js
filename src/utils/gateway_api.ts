@@ -67,6 +67,59 @@ const rateLimitStatus = 429;
 // Total wait time:
 // 127,500ms / 2 minutes and 7.5 seconds
 
+/** Whether this runs in a browser, where axios uses its XHR adapter (as axios itself decides). */
+function inBrowser(): boolean {
+	return typeof XMLHttpRequest !== 'undefined' && typeof fetch === 'function';
+}
+
+/**
+ * Reads a response body, stopping as soon as it passes [maxBytes]: the reader is cancelled, [stop] is
+ * called (to abort the request), and {@link TxDataTooLargeError} is thrown. No more than [maxBytes] plus
+ * one chunk is ever held.
+ */
+export async function readBoundedBody(
+	body: ReadableStream<Uint8Array> | null,
+	maxBytes: number,
+	stop: () => void,
+	txId: string
+): Promise<Uint8Array> {
+	if (!body) {
+		return new Uint8Array(0);
+	}
+	const reader = body.getReader();
+	const chunks: Uint8Array[] = [];
+	let total = 0;
+	for (;;) {
+		const { done, value } = await reader.read();
+		if (done) break;
+		total += value.byteLength;
+		if (total > maxBytes) {
+			await reader.cancel().catch(() => undefined);
+			stop();
+			throw new TxDataTooLargeError(txId, maxBytes);
+		}
+		chunks.push(value);
+	}
+	const out = new Uint8Array(total);
+	let at = 0;
+	for (const chunk of chunks) {
+		out.set(chunk, at);
+		at += chunk.byteLength;
+	}
+	return out;
+}
+
+/** A transaction's data came back larger than the bound asked for. Only this proves a body is too big. */
+export class TxDataTooLargeError extends Error {
+	constructor(
+		readonly txId: string,
+		readonly maxBytes: number
+	) {
+		super(`the data of ${txId} is larger than ${maxBytes} bytes`);
+		this.name = 'TxDataTooLargeError';
+	}
+}
+
 export class GatewayAPI {
 	private gatewayUrl: URL;
 	private maxRetriesPerRequest: number;
@@ -256,6 +309,21 @@ export class GatewayAPI {
 		let lastError: unknown;
 		for (let attempt = 0; attempt < attempts; attempt++) {
 			try {
+				// In a browser, axios's XHR adapter reads the whole body before its size checks: read it as a stream
+				if (inBrowser()) {
+					const result = await this.fetchBounded(txId, maxBytes, timeoutMs);
+					if (result.status === 200) {
+						return result.data!;
+					}
+					lastError = new Error(`status ${result.status}`);
+					if (result.status < 500 && result.status !== rateLimitStatus) {
+						break;
+					}
+					if (attempt + 1 < attempts) {
+						await new Promise((res) => setTimeout(res, Math.pow(2, attempt) * this.initialErrorDelayMS));
+					}
+					continue;
+				}
 				const response = await this.axiosInstance.get<ArrayBuffer>(`${this.gatewayUrl.href}${txId}`, {
 					responseType: 'arraybuffer',
 					maxContentLength: maxBytes,
@@ -264,6 +332,10 @@ export class GatewayAPI {
 					validateStatus: undefined
 				});
 				if (response.status === 200) {
+					// The browser's XHR adapter doesn't enforce maxContentLength: check what came back
+					if (response.data.byteLength > maxBytes) {
+						throw new TxDataTooLargeError(`${txId}`, maxBytes);
+					}
 					return Buffer.from(response.data);
 				}
 				lastError = new Error(`status ${response.status}`);
@@ -272,16 +344,40 @@ export class GatewayAPI {
 					break;
 				}
 			} catch (err) {
-				lastError = err;
-				if (`${err}`.includes('maxContentLength')) {
-					break;
+				if (err instanceof TxDataTooLargeError || `${err}`.includes('maxContentLength')) {
+					throw err instanceof TxDataTooLargeError ? err : new TxDataTooLargeError(`${txId}`, maxBytes);
 				}
+				lastError = err;
 			}
 			if (attempt + 1 < attempts) {
 				await new Promise((res) => setTimeout(res, Math.pow(2, attempt) * this.initialErrorDelayMS));
 			}
 		}
 		throw new Error(`could not fetch ${txId}: ${lastError instanceof Error ? lastError.message : lastError}`);
+	}
+
+	/** One bounded read with fetch: the body is never held past [maxBytes]. */
+	private async fetchBounded(
+		txId: TransactionID,
+		maxBytes: number,
+		timeoutMs: number
+	): Promise<{ status: number; data?: Buffer }> {
+		const controller = new AbortController();
+		const timer = setTimeout(() => controller.abort(), timeoutMs);
+		try {
+			const response = await fetch(`${this.gatewayUrl.href}${txId}`, { signal: controller.signal });
+			if (response.status !== 200) {
+				await response.body?.cancel();
+				return { status: response.status };
+			}
+			// The declared length is not trusted either way: only bytes received past the bound make a body too large
+			return {
+				status: 200,
+				data: Buffer.from(await readBoundedBody(response.body, maxBytes, () => controller.abort(), `${txId}`))
+			};
+		} finally {
+			clearTimeout(timer);
+		}
 	}
 
 	/**

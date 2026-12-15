@@ -60,7 +60,9 @@ export {
 	DriveKeyNotHeldError,
 	DriveKeyOutdatedError,
 	DriveKeyRecordsUnreadError,
-	DrivePasswordChangedError
+	DrivePasswordChangedError,
+	DriveKeyVersionsUnsupportedError,
+	clearDriveKeyRingCache
 } from '../arfs/drive_key_ring_resolver';
 // Note: ArDrive class is not exported directly - use arDriveFactory() instead
 // ArDrive requires Node.js-specific WalletDAO, so we provide a factory that uses browser-compatible dependencies

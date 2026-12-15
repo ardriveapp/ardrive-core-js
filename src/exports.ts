@@ -35,7 +35,9 @@ export {
 	DriveKeyNotHeldError,
 	DriveKeyOutdatedError,
 	DriveKeyRecordsUnreadError,
-	DrivePasswordChangedError
+	DrivePasswordChangedError,
+	DriveKeyVersionsUnsupportedError,
+	clearDriveKeyRingCache
 } from './arfs/drive_key_ring_resolver';
 export { EntityDecryptionError, EntityUnreadableError } from './types/exceptions';
 
