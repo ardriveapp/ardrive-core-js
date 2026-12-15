@@ -24,8 +24,8 @@ import { ArFSPrivateFile, ArFSPublicFile } from './arfs_entities';
 
 /**
  * A download is written to a temporary file and moved into place only once it is complete and, for private
- * GCM data, its authentication tag has verified. A failed or interrupted download leaves nothing behind:
- * unverified plaintext never stays on disk.
+ * GCM data, its authentication tag has verified. A failed download leaves the target as it was and removes
+ * its temporary file. A removal the system refuses is left tracked, for removeDownloadsInProgress() to retry.
  */
 describe('downloads are written whole or not at all', () => {
 	let dir: string;

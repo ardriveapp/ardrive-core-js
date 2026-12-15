@@ -489,8 +489,10 @@ export abstract class ArFSFileToDownload {
 	/**
 	 * Writes the download to a temporary file in the target's folder and moves it over [localFilePath] only
 	 * once the streams finish: for private GCM data, once the authentication tag has verified. A download
-	 * that fails leaves no file behind, and a file already at [localFilePath] as it was. A process that is
-	 * killed mid-download leaves its temporary file (`.ardrive-<random>.download`), unless it calls
+	 * that fails leaves a file already at [localFilePath] as it was, and removes its temporary file. If the
+	 * system refuses that removal (the folder's permissions changed meanwhile, say), the temporary file stays
+	 * tracked, and {@link removeDownloadsInProgress} removes it once it can: call it again then. A process
+	 * that is killed mid-download leaves its temporary file (`.ardrive-<random>.download`), unless it calls
 	 * {@link removeDownloadsInProgress} as it exits.
 	 */
 	protected async writeAtomically(transform?: Duplex): Promise<void> {
