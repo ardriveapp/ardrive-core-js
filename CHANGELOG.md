@@ -35,6 +35,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `buildQuery({ withDataSize })` asks for each transaction's declared data size.
 - `TxDataTooLargeError`, thrown by `GatewayAPI.getTxDataBounded` for a body over its bound, and
   `assertWritingKey` on the DAOs.
+- `removeDownloadsInProgress()` removes, synchronously, the temporary files of downloads still being
+  written. A process killed mid-download leaves its `.ardrive-<random>.download` file. The library
+  installs no signal handler, so an application that handles SIGINT or SIGTERM can call this before it
+  exits.
 
 ### Fixed
 
@@ -59,8 +63,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     - one over 1 MiB both as posted and as served. Only a body that proves too big counts: a 404 or a
       timeout is a failed read, reported as one.
   Record bodies are read with a 1 MiB bound. In a browser, `getTxDataBounded` now reads with `fetch` as a
-  stream and stops at the bound, since axios's browser transport buffers a whole body before checking it. A record the user ignores is left out before its body is read, on every
-  path including the check before a CTR download, so one whose body can't be read can still be ignored.
+  stream and stops at the bound, since axios's browser transport buffers a whole body before checking it.
+  A record the user ignores is left out before its body is read, on every path including the check before
+  a CTR download, so one whose body can't be read can still be ignored.
 - The DAOs' `createPrivateFolder`, and `ArFSDAO`'s `movePrivateFolder` and `movePrivateFile`, refuse
   metadata encrypted with a key other than the drive's newest (`DriveKeyOutdatedError`), as the other DAO
   writes already did. Before, only `ArDrive` checked. `movePrivateFile`'s metadata carries no drive key, so
@@ -68,6 +73,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   read with.
 - The web build's `getPrivateDriveKey` called both passwords of a drive whose password was changed wrong.
   It now throws `DriveKeyVersionsUnsupportedError` for a drive with `drive-key` records.
+- **A failed download no longer leaves unverified plaintext at its target.** A file is written to a
+  temporary file in its target's folder and moved into place only once the download finishes. For a private
+  file that means once its GCM tag verifies. Before, a file that failed the check stayed on disk, almost
+  whole. A failed download leaves a file already at the target as it was, and removes its temporary file. If
+  the system refuses that removal, the file stays tracked, and a later `removeDownloadsInProgress()` call
+  removes it once it can. A symbolic link at the target is kept, and the file it points to is replaced. The
+  system resolves the target's folders, as it would for a direct write, and the temporary file sits beside
+  the real target. On Windows the final rename is retried briefly while another program holds the file open.
+  A target another program keeps open fails the download; it used to be written over. A replaced file keeps
+  its permissions, as they are when the download finishes, except setuid and setgid, which a direct write
+  also clears. Its replacement is readable by its owner alone while it is written. The replacement is a new
+  file, so it does not keep the old file's owner, ACLs or extended attributes: it gets the ones any new file
+  in that folder gets. A file that could not be written in place is not replaced either.
+- `ArFSPublicFileToDownload.write()` now resolves when the file is written, and rejects when the download
+  fails. It used to resolve before writing finished, and a failure went unhandled. Public folder downloads
+  are now held to their concurrency limit, as private ones already were.
 
 ## [5.3.0] - 2026-12-10
 
