@@ -417,6 +417,15 @@ describe('downloads are written whole or not at all', () => {
 			expect(statSync(target).mode & 0o777).to.equal(0o640);
 		});
 
+		it('a replaced setuid or setgid file keeps its other permissions, but not those bits', async () => {
+			const target = join(dir, 'setuid.bin');
+			writeFileSync(target, 'old');
+			chmodSync(target, 0o6755);
+			if ((statSync(target).mode & 0o6000) === 0) return; // This file system keeps neither bit
+			await new ArFSPublicFileToDownload(publicEntity, Readable.from([plaintext]), target).write();
+			expect(statSync(target).mode & 0o7777).to.equal(0o755);
+		});
+
 		it('permissions changed during the download are the ones the replacement takes', async () => {
 			const target = join(dir, 'changing.bin');
 			writeFileSync(target, 'old');

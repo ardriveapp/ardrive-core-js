@@ -462,10 +462,14 @@ function writeTargetOf(path: string): string {
 	throw Object.assign(new Error(`ELOOP: too many symbolic links, '${path}'`), { code: 'ELOOP', path });
 }
 
-/** The permission bits of the file at [path], or undefined when there is none. */
+/**
+ * The read, write and execute bits of the file at [path], or undefined when there is none. Never setuid,
+ * setgid or sticky: a direct write by an unprivileged process clears setuid and setgid, and downloaded
+ * data never takes them on.
+ */
 function permissionsOf(path: string): number | undefined {
 	try {
-		return statSync(path).mode & 0o7777;
+		return statSync(path).mode & 0o777;
 	} catch (error) {
 		const code = (error as NodeJS.ErrnoException).code;
 		if (code === 'ENOENT' || code === 'ENOTDIR') return undefined;
