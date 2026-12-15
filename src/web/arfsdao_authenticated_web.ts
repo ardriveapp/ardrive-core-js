@@ -39,6 +39,7 @@ import { buildQuery, DESCENDING_ORDER } from '../utils/query';
 import { parseDriveSignatureType } from '../utils/common_browser';
 import { assertDriveCipher, driveDecrypt } from '../utils/crypto';
 import { openDriveWithSignerPassword } from './crypto_web';
+import { DriveKeyVersionsUnsupportedError, fetchDriveKeyRecords } from '../arfs/drive_key_ring_resolver';
 import {
 	ArFSPrivateDrive,
 	ArFSPrivateFolder,
@@ -243,6 +244,21 @@ export class ArFSDAOAuthenticatedWeb extends ArFSDAOAuthenticatedBase {
 		const cipher = tag('Cipher') ?? undefined;
 		// A drive entity is GCM only: any other tag is not a verdict on the password
 		assertDriveCipher(cipher);
+
+		// The web build doesn't read drive-key records yet: a drive whose password was changed would have
+		// both its passwords called wrong. Records the user named to ignore don't count.
+		const records = await fetchDriveKeyRecords(
+			this.gatewayApi,
+			`${driveId}`,
+			`${owner}`,
+			this.ignoredRecordsSnapshot()
+		);
+		if (records.length > 0) {
+			throw new DriveKeyVersionsUnsupportedError(
+				`${driveId}`,
+				records.map((r) => r.txId)
+			);
+		}
 
 		const signatureInfo = await this.getDriveSignatureInfo(driveId, owner);
 		const data = await this.gatewayApi.getTxData(TxID(node.id));

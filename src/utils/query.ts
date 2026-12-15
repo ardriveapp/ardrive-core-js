@@ -7,9 +7,10 @@ const ownerFragment = `
 	}
 `;
 
-const nodeFragment = `
+const nodeFragment = (withDataSize = false) => `
 	node {
 		id
+		${withDataSize ? 'data { size }' : ''}
 		tags {
 			name
 			value
@@ -22,10 +23,10 @@ const nodeFragment = `
 	}
 `;
 
-const edgesFragment = (singleResult: boolean) => `
+const edgesFragment = (singleResult: boolean, withDataSize = false) => `
 	edges {
 		${singleResult ? '' : 'cursor'}
-		${nodeFragment}
+		${nodeFragment(withDataSize)}
 	}
 `;
 
@@ -68,6 +69,8 @@ export interface BuildGQLQueryParams {
 	 * Gateways silently cap this at 1000.
 	 */
 	first?: number;
+	/** Also ask for each transaction's declared data size (`node.data.size`). */
+	withDataSize?: boolean;
 }
 
 /**
@@ -88,7 +91,8 @@ export function buildQuery({
 	maxBlockHeight,
 	minBlock,
 	maxBlock,
-	first
+	first,
+	withDataSize
 }: BuildGQLQueryParams): GQLQuery {
 	let queryTags = ``;
 
@@ -130,7 +134,7 @@ export function buildQuery({
 				]
 			) {
 				${singleResult ? '' : pageInfoFragment}
-				${edgesFragment(singleResult)}
+				${edgesFragment(singleResult, withDataSize)}
 			}
 		}`
 	};

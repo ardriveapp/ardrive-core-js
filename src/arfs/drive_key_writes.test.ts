@@ -50,8 +50,10 @@ describe('private writes to a drive whose password was changed', () => {
 	});
 	const recordNode = {
 		id: 'record'.padEnd(43, '0'),
+		owner: { address: owner },
 		tags: [
 			{ name: 'Entity-Type', value: 'drive-key' },
+			{ name: 'Cipher', value: 'AES256-GCM' },
 			{ name: 'Drive-Id', value: driveId },
 			{ name: 'Drive-Key-Id', value: k1Id },
 			{ name: 'Cipher-IV', value: Buffer.from(sealed.iv).toString('base64') }
@@ -138,6 +140,7 @@ describe('private writes to a drive whose password was changed', () => {
 		});
 		stub(gatewayApi, 'gqlRequest').callsFake(async () => page(records ? [recordNode] : []));
 		stub(gatewayApi, 'getTxData').resolves(recordData);
+		stub(gatewayApi, 'getTxDataBounded').resolves(recordData);
 
 		dao = new ArFSDAO(wallet, fakeArweave);
 		(dao as unknown as { gatewayApi: GatewayAPI }).gatewayApi = gatewayApi;

@@ -84,8 +84,10 @@ describe('drive key rings', () => {
 				cursor: r.txId,
 				node: {
 					id: r.txId,
+					owner: { address: owner },
 					tags: [
 						{ name: 'Entity-Type', value: 'drive-key' },
+						{ name: 'Cipher', value: 'AES256-GCM' },
 						{ name: 'Drive-Id', value: driveId },
 						{ name: 'Drive-Key-Id', value: r.keyId },
 						{ name: 'Cipher-IV', value: Buffer.from(r.iv).toString('base64') }
@@ -149,6 +151,9 @@ describe('drive key rings', () => {
 			});
 			gqlRequest = stub(gatewayApi, 'gqlRequest').resolves(recordNodes);
 			stub(gatewayApi, 'getTxData').callsFake(async (txId) =>
+				Buffer.from([r1, r2].find((r) => r.txId === `${txId}`)!.data)
+			);
+			stub(gatewayApi, 'getTxDataBounded').callsFake(async (txId) =>
 				Buffer.from([r1, r2].find((r) => r.txId === `${txId}`)!.data)
 			);
 		});

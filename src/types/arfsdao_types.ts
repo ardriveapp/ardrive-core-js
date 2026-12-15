@@ -99,6 +99,8 @@ export interface ArFSCreateFolderParams<T extends ArFSFolderTransactionData> {
 	rewardSettings?: RewardSettings;
 	parentFolderId: FolderID;
 	folderData: T;
+	/** The drive's owner, when the caller knows it: a private folder's write check then needn't look it up. */
+	owner?: ArweaveAddress;
 }
 export type ArFSPublicCreateFolderParams = ArFSCreateFolderParams<ArFSPublicFolderTransactionData>;
 export type ArFSPrivateCreateFolderParams = ArFSCreateFolderParams<ArFSPrivateFolderTransactionData>;

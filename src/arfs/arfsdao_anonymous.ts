@@ -36,7 +36,14 @@ import {
 	ArFSPublicFolder
 } from './arfs_entities';
 import { PrivateKeyData } from './private_key_data';
-import { RingDriveKey, checkDataKey, driveKeyForReading, driveKeyForWriting } from './drive_key_ring_resolver';
+import {
+	DriveKeyOutdatedError,
+	RingDriveKey,
+	checkDataKey,
+	driveKeyForReading,
+	driveKeyForWriting
+} from './drive_key_ring_resolver';
+import { driveKeyIdOf } from './drive_key_versions';
 import { CipherIVQueryResult } from '../types/cipher_iv_query_result';
 import { CIPHER_AES_256_CTR } from '../utils/crypto';
 import {
@@ -151,6 +158,40 @@ export class ArFSDAOAnonymous extends ArFSDAOType {
 		super();
 	}
 
+	/** The `drive-key` records the user named to ignore. Held for this instance only, never stored. */
+	protected ignoredDriveKeyRecords: Set<string> = new Set();
+
+	/**
+	 * Leaves the named `drive-key` records out, as if their drives didn't have them (ArweaveFS.md, "Two
+	 * changes at once": only the user may tell a client to ignore records it can't open). A drive with a
+	 * record no password opens, such as junk or another password's change, is otherwise read-only. The ids
+	 * come from `DriveKeyOutdatedError.unopenedTxIds` or `DrivePasswordChangedError.unopenedTxIds`. Held for
+	 * this instance only: pass them again in each run, and only on the user's word.
+	 */
+	/** The ignored records as of now: a copy, so one call reads, caches and filters with one set. */
+	protected ignoredRecordsSnapshot(): ReadonlySet<string> {
+		return new Set(this.ignoredDriveKeyRecords);
+	}
+
+	/**
+	 * Refuses metadata already encrypted with a key that is not the drive's newest, or that would go out
+	 * without the `Drive-Key-Id` its key carries. Metadata encrypted elsewhere can't be re-encrypted here.
+	 *
+	 * @throws {DriveKeyOutdatedError} as {@link driveKeyForWriting}, or when `driveKey` is not the key it returns
+	 */
+	public async assertWritingKey(driveId: DriveID, driveKey: DriveKey, owner?: ArweaveAddress): Promise<void> {
+		const writing = await this.driveKeyForWriting(driveId, driveKey, owner);
+		if (!writing.keyData.equals(driveKey.keyData) || driveKeyIdOf(writing) !== driveKeyIdOf(driveKey)) {
+			throw new DriveKeyOutdatedError(`${driveId}`);
+		}
+	}
+
+	public ignoreDriveKeyRecords(txIds: Iterable<TransactionID | string>): void {
+		for (const txId of txIds) {
+			this.ignoredDriveKeyRecords.add(`${txId}`);
+		}
+	}
+
 	/**
 	 * The key every write to a private drive must use: the drive's newest, carrying the rest of its ring
 	 * (ArweaveFS.md, "Drive key versions"). A key already converted is checked again, against records at
@@ -166,7 +207,8 @@ export class ArFSDAOAnonymous extends ArFSDAOType {
 			gatewayApi: this.gatewayApi,
 			driveId: `${driveId}`,
 			owner: `${owner ?? (await this.getOwnerForDriveId(driveId))}`,
-			driveKey
+			driveKey,
+			ignoredRecords: this.ignoredRecordsSnapshot()
 		});
 	}
 
@@ -193,7 +235,8 @@ export class ArFSDAOAnonymous extends ArFSDAOType {
 			fileKey: file.fileKey,
 			dataTxId: `${file.dataTxId}`,
 			cipher: dataTx.cipher,
-			dataKeyIdTag: dataTx.driveKeyId
+			dataKeyIdTag: dataTx.driveKeyId,
+			ignoredRecords: this.ignoredRecordsSnapshot()
 		});
 	}
 
@@ -211,7 +254,8 @@ export class ArFSDAOAnonymous extends ArFSDAOType {
 				gatewayApi: this.gatewayApi,
 				driveId: `${driveId}`,
 				owner: `${owner ?? (await this.getOwnerForDriveId(driveId))}`,
-				driveKey
+				driveKey,
+				ignoredRecords: this.ignoredRecordsSnapshot()
 			});
 		} catch (e) {
 			console.error(`[drive-state] ${driveId}: could not read the drive's keys, using the key given: ${e}`);

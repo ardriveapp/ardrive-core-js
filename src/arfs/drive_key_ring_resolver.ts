@@ -1,11 +1,17 @@
 import { buildQuery } from '../utils/query';
-import { parse as uuidParse } from 'uuid';
+import { parse as uuidParse, validate as uuidValidate, version as uuidVersion } from 'uuid';
 import { JWKWallet } from '../jwk_wallet';
-import { CIPHER_AES_256_CTR, MetadataNotJsonError, deriveFileKey, generateWalletSignatureV2 } from '../utils/crypto';
+import {
+	CIPHER_AES_256_CTR,
+	CIPHER_AES_256_GCM,
+	MetadataNotJsonError,
+	deriveFileKey,
+	generateWalletSignatureV2
+} from '../utils/crypto';
 import { EntityUnreadableError } from '../types/exceptions';
 import { DRIVE_KEY_ARGON2ID_V1, stretchDrivePassword } from '../utils/drive_key_argon2id';
-import { DriveStateProtection } from '../drive_state/drive_state_envelope';
-import { GatewayAPI } from '../utils/gateway_api';
+import { DriveStateProtection, decodeCipherIV } from '../drive_state/drive_state_envelope';
+import { GatewayAPI, TxDataTooLargeError } from '../utils/gateway_api';
 import { DriveKey, FileKey, GQLNodeInterface, TxID } from '../types';
 import { RevisionOrderFields, isSameBlockLaterRevision } from '../utils/revision_order';
 import { VersionedDriveKey, getDriveKeyDerivation, getDriveSignatureType } from '../types/entity_key';
@@ -15,6 +21,7 @@ import {
 	DRIVE_KEY_ID_TAG,
 	DriveKeyRecordError,
 	DriveKeyRing,
+	ORIGINAL_DRIVE_KEY_ID,
 	DriveKeyVersion,
 	OpenedDriveKeyRecord,
 	driveKeyVersionFromStretched,
@@ -38,14 +45,19 @@ export class RingDriveKey extends VersionedDriveKey {
 		/** False when a record's key is missing from the ring: the drive may not be written to. */
 		readonly whole: boolean,
 		driveSignatureType: DriveSignatureType = DriveSignatureType.v2,
-		driveKeyDerivation?: string
+		driveKeyDerivation?: string,
+		/**
+		 * The transactions of the drive's `drive-key` records whose key is not on the ring: another password's,
+		 * or junk. While there are any the drive is read-only, until the user opens them or names them to ignore.
+		 */
+		readonly unopenedTxIds: readonly string[] = []
 	) {
 		super(Buffer.from(ring.current.bytes), driveSignatureType, driveKeyDerivation);
 	}
 
 	/** Keeps the ring: a drive entity written with this key still names the key it is encrypted with. */
 	override withDriveKeyDerivation(derivation: string): RingDriveKey {
-		return new RingDriveKey(this.ring, this.whole, this.driveSignatureType, derivation);
+		return new RingDriveKey(this.ring, this.whole, this.driveSignatureType, derivation, this.unopenedTxIds);
 	}
 }
 
@@ -64,12 +76,25 @@ export class DriveKeyNotHeldError extends Error {
 	}
 }
 
-/** A drive whose password was changed can only be written with its newest key. */
+/**
+ * A drive whose password was changed can only be written with its newest key, and only while every one of
+ * its `drive-key` records is on the ring.
+ */
 export class DriveKeyOutdatedError extends Error {
-	constructor(readonly driveId: string) {
+	constructor(
+		readonly driveId: string,
+		/**
+		 * The `drive-key` records whose key is not on the ring. If they are not the user's own password
+		 * changes, the user can name them to ignore (`ignoreDriveKeyRecords`).
+		 */
+		readonly unopenedTxIds: readonly string[] = []
+	) {
 		super(
 			`Drive ${driveId} had its password changed, and the key given is not its newest. ` +
-				'It can be read, but not written to: use the newest password or drive key.'
+				'It can be read, but not written to: use the newest password or drive key.' +
+				(unopenedTxIds.length > 0
+					? ` Its drive-key records that this key doesn't open: ${unopenedTxIds.join(', ')}.`
+					: '')
 		);
 		this.name = 'DriveKeyOutdatedError';
 	}
@@ -88,7 +113,18 @@ export interface ResolvedDriveKeyRing {
 	readonly whole: boolean;
 	/** The drive has records and the key given opened none: it is an earlier key. */
 	readonly outdated: boolean;
+	/** The records whose key is not on the ring. */
+	readonly unopenedTxIds: readonly string[];
 }
+
+/**
+ * The `drive-key` records the user named to ignore, by transaction id: ArweaveFS.md, "Two changes at once",
+ * "only the user may tell it to ignore them". An ignored record is left out as if the drive didn't have it.
+ * Given per call, never kept by core.
+ */
+export type IgnoredDriveKeyRecords = ReadonlySet<string>;
+
+const NO_IGNORED: IgnoredDriveKeyRecords = new Set();
 
 const resolved = new Map<string, { ring: Promise<ResolvedDriveKeyRing>; at: number }>();
 
@@ -104,17 +140,68 @@ export function clearDriveKeyRingCache(): void {
 	driveEntityKeyChecked.clear();
 }
 
-function resolvedId(params: { driveId: string; owner: string; driveKey: DriveKey }): string {
-	return `${params.owner}:${params.driveId}:${params.driveKey.keyData.toString('hex')}`;
+function resolvedId(params: {
+	driveId: string;
+	owner: string;
+	driveKey: DriveKey;
+	ignoredRecords?: IgnoredDriveKeyRecords;
+}): string {
+	const ignored = [...(params.ignoredRecords ?? NO_IGNORED)].sort().join(',');
+	return `${params.owner}:${params.driveId}:${params.driveKey.keyData.toString('hex')}:${ignored}`;
 }
 
-/** The drive's `drive-key` records, as written by `owner`. Pages through all of them. */
+/** The largest `drive-key` record body (ArweaveFS.md): a real one is a few KiB. */
+const MAX_RECORD_BYTES = 1024 * 1024;
+
+const NIL_UUID = '00000000-0000-0000-0000-000000000000';
+
+/**
+ * The key id and IV of a transaction whose tags make it a `drive-key` record of `driveId` by `owner`
+ * (ArweaveFS.md, "Drive key versions"), or undefined for junk, which never stops the others being read.
+ * The same rules as ArDrive web's reader.
+ */
+function wellFormedRecord(
+	node: { owner?: { address?: string }; tags: { name: string; value: string }[] },
+	driveId: string,
+	owner: string
+): { keyId: string; iv: Uint8Array } | undefined {
+	const tag = (name: string) => node.tags.find((t) => t.name === name)?.value;
+	if (node.owner?.address !== owner) return undefined;
+	if (tag('Entity-Type') !== DRIVE_KEY_ENTITY_TYPE) return undefined;
+	if (tag('Drive-Id')?.toLowerCase() !== driveId.toLowerCase()) return undefined;
+	if (tag('Cipher') !== CIPHER_AES_256_GCM) return undefined;
+	const keyId = tag(DRIVE_KEY_ID_TAG)?.toLowerCase();
+	if (!keyId || keyId === ORIGINAL_DRIVE_KEY_ID || keyId === NIL_UUID) return undefined;
+	if (!uuidValidate(keyId) || uuidVersion(keyId) !== 4) return undefined;
+	const cipherIV = tag('Cipher-IV');
+	if (!cipherIV) return undefined;
+	let iv: Uint8Array;
+	try {
+		iv = decodeCipherIV(cipherIV);
+	} catch {
+		return undefined;
+	}
+	return iv.length === 12 ? { keyId, iv } : undefined;
+}
+
+/**
+ * The drive's `drive-key` records, as written by `owner`. Pages through all of them. A transaction whose
+ * tags don't make it a record is junk and left out, as is one over 1 MiB both as posted and as served.
+ * Records named in `ignored` are left out before their bodies are read, so one that can't be read can
+ * still be ignored. Any other body that can't be read throws: a record is never claimed absent on a failure.
+ */
 export async function fetchDriveKeyRecords(
 	gatewayApi: GatewayAPI,
 	driveId: string,
-	owner: string
+	owner: string,
+	ignored: IgnoredDriveKeyRecords = NO_IGNORED
 ): Promise<DriveKeyRecordTx[]> {
-	const nodes: { id: string; tags: { name: string; value: string }[] }[] = [];
+	const nodes: {
+		id: string;
+		owner?: { address?: string };
+		data?: { size?: string | number };
+		tags: { name: string; value: string }[];
+	}[] = [];
 	let cursor = '';
 	for (;;) {
 		const { edges, pageInfo } = await gatewayApi.gqlRequest(
@@ -124,7 +211,8 @@ export async function fetchDriveKeyRecords(
 					{ name: 'Drive-Id', value: driveId }
 				],
 				owner: owner as never,
-				cursor
+				cursor,
+				withDataSize: true
 			})
 		);
 		nodes.push(...edges.map((e) => e.node));
@@ -134,26 +222,40 @@ export async function fetchDriveKeyRecords(
 
 	const records: DriveKeyRecordTx[] = [];
 	for (const node of nodes) {
-		const tag = (name: string) => node.tags.find((t) => t.name === name)?.value;
-		const keyId = tag(DRIVE_KEY_ID_TAG)?.toLowerCase();
-		const iv = tag('Cipher-IV');
-		// A stub or a stray result that isn't a record is not one.
-		if (tag('Entity-Type') !== DRIVE_KEY_ENTITY_TYPE || !keyId || !iv) continue;
-		const data = await gatewayApi.getTxData(TxID(node.id));
-		records.push({
-			txId: node.id,
-			keyId,
-			iv: new Uint8Array(Buffer.from(iv, 'base64')),
-			data: new Uint8Array(data)
-		});
+		if (ignored.has(node.id)) continue;
+		const formed = wellFormedRecord(node, driveId, owner);
+		if (!formed) continue;
+		let data: Buffer;
+		try {
+			data = await gatewayApi.getTxDataBounded(TxID(node.id), MAX_RECORD_BYTES);
+		} catch (error) {
+			// Junk only when the body proved too big and it is that big as posted too. A gateway that claims a
+			// record is huge can't make it vanish, nor can a 404 or a timeout: those are reads that failed.
+			if (error instanceof TxDataTooLargeError && Number(node.data?.size ?? 0) > MAX_RECORD_BYTES) continue;
+			throw error;
+		}
+		records.push({ txId: node.id, keyId: formed.keyId, iv: formed.iv, data: new Uint8Array(data) });
 	}
 	return records;
+}
+
+/** `records` without the ones the user named to ignore. */
+export function withoutIgnored(
+	records: DriveKeyRecordTx[],
+	ignored: IgnoredDriveKeyRecords = NO_IGNORED
+): DriveKeyRecordTx[] {
+	return ignored.size === 0 ? records : records.filter((r) => !ignored.has(r.txId));
+}
+
+/** The records whose key is not on `ring`. */
+function unopenedOf(ring: DriveKeyRing, records: DriveKeyRecordTx[]): string[] {
+	return records.filter((r) => ring.byId(r.keyId) === undefined).map((r) => r.txId);
 }
 
 /** The ring `key` makes from `records`: see {@link ResolvedDriveKeyRing}. */
 export function ringFromRecords(driveId: string, key: Uint8Array, records: DriveKeyRecordTx[]): ResolvedDriveKeyRing {
 	if (records.length === 0) {
-		return { ring: DriveKeyRing.original(key), whole: true, outdated: false };
+		return { ring: DriveKeyRing.original(key), whole: true, outdated: false, unopenedTxIds: [] };
 	}
 	const opened: [DriveKeyVersion, OpenedDriveKeyRecord][] = [];
 	for (const r of records) {
@@ -171,11 +273,16 @@ export function ringFromRecords(driveId: string, key: Uint8Array, records: Drive
 		}
 	}
 	if (opened.length === 0) {
-		return { ring: DriveKeyRing.original(key), whole: false, outdated: true };
+		return {
+			ring: DriveKeyRing.original(key),
+			whole: false,
+			outdated: true,
+			unopenedTxIds: records.map((r) => r.txId)
+		};
 	}
 	const ring = DriveKeyRing.fromRecords(opened);
-	const whole = records.every((r) => ring.byId(r.keyId) !== undefined);
-	return { ring, whole, outdated: false };
+	const unopenedTxIds = unopenedOf(ring, records);
+	return { ring, whole: unopenedTxIds.length === 0, outdated: false, unopenedTxIds };
 }
 
 /** The ring of `driveKey`, read from the drive's records once per process. */
@@ -184,25 +291,39 @@ export function resolveDriveKeyRing(params: {
 	driveId: string;
 	owner: string;
 	driveKey: DriveKey;
+	ignoredRecords?: IgnoredDriveKeyRecords;
 }): Promise<ResolvedDriveKeyRing> {
 	const { driveKey } = params;
 	if (driveKey instanceof RingDriveKey) {
-		return Promise.resolve({ ring: driveKey.ring, whole: driveKey.whole, outdated: false });
+		return Promise.resolve({
+			ring: driveKey.ring,
+			whole: driveKey.whole,
+			outdated: false,
+			unopenedTxIds: driveKey.unopenedTxIds
+		});
 	}
 	return resolveFromRecords(params);
 }
 
 /** The ring the drive's records make with `driveKey`'s key bytes, read again once older than `maxAgeMs`. */
 function resolveFromRecords(
-	params: { gatewayApi: GatewayAPI; driveId: string; owner: string; driveKey: DriveKey },
+	params: {
+		gatewayApi: GatewayAPI;
+		driveId: string;
+		owner: string;
+		driveKey: DriveKey;
+		ignoredRecords?: IgnoredDriveKeyRecords;
+	},
 	maxAgeMs = Infinity
 ): Promise<ResolvedDriveKeyRing> {
 	const { driveKey } = params;
+	// One copy of the ignored records for the cache key, the fetch and the filter, whatever changes meanwhile
+	params = { ...params, ignoredRecords: new Set(params.ignoredRecords ?? NO_IGNORED) };
 	const id = resolvedId(params);
 	const held = resolved.get(id);
 	if (held && Date.now() - held.at <= maxAgeMs) return held.ring;
-	const ring = fetchDriveKeyRecords(params.gatewayApi, params.driveId, params.owner).then((records) =>
-		ringFromRecords(params.driveId, driveKey.keyData, records)
+	const ring = fetchDriveKeyRecords(params.gatewayApi, params.driveId, params.owner, params.ignoredRecords).then(
+		(records) => ringFromRecords(params.driveId, driveKey.keyData, withoutIgnored(records, params.ignoredRecords))
 	);
 	const entry = { ring, at: Date.now() };
 	// A failed read is not remembered: the next one tries again.
@@ -223,11 +344,18 @@ export async function driveKeyForReading(params: {
 	driveId: string;
 	owner: string;
 	driveKey: DriveKey;
+	ignoredRecords?: IgnoredDriveKeyRecords;
 }): Promise<RingDriveKey> {
 	const { driveKey } = params;
 	if (driveKey instanceof RingDriveKey) return driveKey;
-	const { ring, whole } = await resolveDriveKeyRing(params);
-	return new RingDriveKey(ring, whole, getDriveSignatureType(driveKey), getDriveKeyDerivation(driveKey));
+	const { ring, whole, unopenedTxIds } = await resolveDriveKeyRing(params);
+	return new RingDriveKey(
+		ring,
+		whole,
+		getDriveSignatureType(driveKey),
+		getDriveKeyDerivation(driveKey),
+		unopenedTxIds
+	);
 }
 
 /** How a private Drive State is sealed and opened with `driveKey`: with its ring, when it has one. */
@@ -239,23 +367,33 @@ export function driveStateProtectionFor(driveKey: DriveKey): DriveStateProtectio
 	};
 }
 
-/** The drive key every write to the drive uses: its newest, carrying the rest of its ring. */
+/**
+ * The drive key every write to the drive uses: its newest, carrying the rest of its ring. Refused while any
+ * of the drive's `drive-key` records is off the ring, unless the user named it in `ignoredRecords`.
+ */
 export async function driveKeyForWriting(params: {
 	gatewayApi: GatewayAPI;
 	driveId: string;
 	owner: string;
 	driveKey: DriveKey;
+	ignoredRecords?: IgnoredDriveKeyRecords;
 }): Promise<RingDriveKey> {
 	const { driveKey } = params;
-	// A ring that already lacks a key on the drive stays behind, whatever a lagging gateway says now
-	if (driveKey instanceof RingDriveKey && !driveKey.whole) {
-		throw new DriveKeyOutdatedError(params.driveId);
+	const ignored = params.ignoredRecords ?? NO_IGNORED;
+	// A ring that already lacks a key on the drive stays behind, whatever a lagging gateway says now,
+	// unless every record it lacks was named to ignore
+	if (
+		driveKey instanceof RingDriveKey &&
+		!driveKey.whole &&
+		!(driveKey.unopenedTxIds.length > 0 && driveKey.unopenedTxIds.every((id) => ignored.has(id)))
+	) {
+		throw new DriveKeyOutdatedError(params.driveId, driveKey.unopenedTxIds);
 	}
 	// Every write checks the records as of the last minute, a ring already resolved included: it is
 	// checked by its newest key, which a password changed elsewhere since leaves behind.
-	const { ring, whole, outdated } = await resolveFromRecords(params, WRITE_RECORDS_MAX_AGE_MS);
+	const { ring, whole, outdated, unopenedTxIds } = await resolveFromRecords(params, WRITE_RECORDS_MAX_AGE_MS);
 	if (outdated || !whole || (driveKey instanceof RingDriveKey && ring.current.id !== driveKey.ring.current.id)) {
-		throw new DriveKeyOutdatedError(params.driveId);
+		throw new DriveKeyOutdatedError(params.driveId, unopenedTxIds);
 	}
 	await assertRingHasDriveEntityKey(params, ring);
 	return new RingDriveKey(ring, whole, getDriveSignatureType(driveKey), getDriveKeyDerivation(driveKey));
@@ -407,11 +545,63 @@ export async function openWithDriveKey<T>(params: {
 	throw lastError;
 }
 
+/**
+ * This client can't open a drive whose password was changed: the web build doesn't read `drive-key`
+ * records yet. It fails here rather than calling a right password wrong.
+ */
+export class DriveKeyVersionsUnsupportedError extends Error {
+	constructor(
+		readonly driveId: string,
+		readonly recordTxIds: readonly string[]
+	) {
+		super(
+			`The password of drive ${driveId} was changed, and this client can't open a drive whose password was ` +
+				'changed yet. Open it with ArDrive web or the ArDrive CLI.'
+		);
+		this.name = 'DriveKeyVersionsUnsupportedError';
+	}
+}
+
 /** The password given made a drive's original key, but the drive's password was changed since. */
+/** Each error's original key, kept off the error itself so no printing or logging of it can reach the key. */
+const originalDriveKeys = new WeakMap<DrivePasswordChangedError, DriveKey>();
+
 export class DrivePasswordChangedError extends Error {
-	constructor(readonly driveId: string) {
+	/**
+	 * The drive's original key, which the password made: it reads what was written before the change, and
+	 * never writes (ArweaveFS.md: don't unlock the drive for writing). A ring of that key alone, not whole:
+	 * writes refuse it unless the user ignores every record in `unopenedTxIds`. It is not a property of the error, so
+	 * it never appears when the error is printed, logged or serialized, `showHidden` included.
+	 */
+	get originalDriveKey(): DriveKey | undefined {
+		return originalDriveKeys.get(this);
+	}
+
+	constructor(
+		readonly driveId: string,
+		originalDriveKey?: DriveKey,
+		/**
+		 * The drive's `drive-key` records, none of which the password opened. If they are not the user's own
+		 * password changes, the user can name them to ignore (`ignoreDriveKeyRecords`).
+		 */
+		readonly unopenedTxIds: readonly string[] = []
+	) {
 		super(`The password of drive ${driveId} was changed. Use the new password.`);
 		this.name = 'DrivePasswordChangedError';
+		if (originalDriveKey) {
+			// A ring that is not whole, so a write refuses it before asking a gateway, which may lag and not
+			// list the records yet. Read paths take it as they take the plain key.
+			originalDriveKeys.set(
+				this,
+				new RingDriveKey(
+					DriveKeyRing.original(originalDriveKey.keyData),
+					false,
+					getDriveSignatureType(originalDriveKey),
+					getDriveKeyDerivation(originalDriveKey),
+					unopenedTxIds
+				)
+			);
+		}
 	}
 }
 
@@ -450,8 +640,14 @@ export async function openDriveKeyRecordsWithPassword(params: {
 	}
 	if (opened.length === 0) return undefined;
 	const ring = DriveKeyRing.fromRecords(opened);
-	const whole = records.every((r) => ring.byId(r.keyId) !== undefined);
-	return new RingDriveKey(ring, whole, DriveSignatureType.v2, DRIVE_KEY_ARGON2ID_V1);
+	const unopenedTxIds = unopenedOf(ring, records);
+	return new RingDriveKey(
+		ring,
+		unopenedTxIds.length === 0,
+		DriveSignatureType.v2,
+		DRIVE_KEY_ARGON2ID_V1,
+		unopenedTxIds
+	);
 }
 
 /** AES256-CTR data whose `Drive-Key-Id` names a key other than the one about to open it. */
@@ -489,6 +685,7 @@ export async function checkDataKey(params: {
 	dataTxId: string;
 	cipher?: string;
 	dataKeyIdTag?: string;
+	ignoredRecords?: IgnoredDriveKeyRecords;
 }): Promise<void> {
 	const { fileId, fileKey, dataKeyIdTag } = params;
 	if (params.cipher !== CIPHER_AES_256_CTR) return;
@@ -510,7 +707,12 @@ export async function checkDataKey(params: {
 		// Records read before the gateway indexed them all give a ring without the key: read them again
 		// before refusing. The read stands only if it holds every key already known under the same id: a
 		// gateway that shows fewer records would call the newest key the original.
-		const records = await fetchDriveKeyRecords(params.gatewayApi, params.driveId, params.owner);
+		const records = await fetchDriveKeyRecords(
+			params.gatewayApi,
+			params.driveId,
+			params.owner,
+			params.ignoredRecords
+		);
 		const refreshed = ringFromRecords(params.driveId, params.driveKey.keyData, records);
 		// Kept out of the cache unless it stands, so a later check doesn't take its labels either
 		if (known.hasVersions && !holdsAll(refreshed.ring, known)) throw e;
