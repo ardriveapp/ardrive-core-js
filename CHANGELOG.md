@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [5.4.0] - 2026-12-15
+
 ### Security
 
 - **The `Cipher` tag can no longer switch off a private entity's authentication.** The tag comes from the
@@ -31,10 +33,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `parseEntityJson`, `MetadataNotJsonError` and `assertDriveCipher`, and the `EntityDecryptionError` and
   `EntityUnreadableError` exports from the Node entry point.
-- `clearDriveKeyRingCache` and `DriveKeyVersionsUnsupportedError`, exported from both entry points.
+- `clearDriveKeyRingCache`, `DriveKeyVersionsUnsupportedError` and `RingDriveKey`, exported from both
+  entry points.
 - `buildQuery({ withDataSize })` asks for each transaction's declared data size.
-- `TxDataTooLargeError`, thrown by `GatewayAPI.getTxDataBounded` for a body over its bound, and
-  `assertWritingKey` on the DAOs.
+- `TxDataTooLargeError`, exported from both entry points, thrown by `GatewayAPI.getTxDataBounded` for a
+  body over its bound.
+- `assertWritingKey` on the DAOs.
 - `removeDownloadsInProgress()` removes, synchronously, the temporary files of downloads still being
   written. A process killed mid-download leaves its `.ardrive-<random>.download` file. The library
   installs no signal handler, so an application that handles SIGINT or SIGTERM can call this before it

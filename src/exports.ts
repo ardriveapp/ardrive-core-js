@@ -37,6 +37,7 @@ export {
 	DriveKeyRecordsUnreadError,
 	DrivePasswordChangedError,
 	DriveKeyVersionsUnsupportedError,
+	RingDriveKey,
 	clearDriveKeyRingCache
 } from './arfs/drive_key_ring_resolver';
 export { EntityDecryptionError, EntityUnreadableError } from './types/exceptions';
