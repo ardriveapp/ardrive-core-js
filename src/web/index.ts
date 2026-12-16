@@ -54,7 +54,7 @@ export { ArFSDAOAnonymous } from '../arfs/arfsdao_anonymous';
 // Note: ArFSDAO is not exported - it requires Node.js-specific Arweave types
 // Use arDriveFactory() which creates ArFSDAO internally with browser-compatible dependencies
 export { ArDriveAnonymous } from '../ardrive_anonymous';
-export { GatewayAPI } from '../utils/gateway_api';
+export { GatewayAPI, TxDataTooLargeError } from '../utils/gateway_api';
 export {
 	DataKeyMismatchError,
 	DriveKeyNotHeldError,
@@ -62,6 +62,7 @@ export {
 	DriveKeyRecordsUnreadError,
 	DrivePasswordChangedError,
 	DriveKeyVersionsUnsupportedError,
+	RingDriveKey,
 	clearDriveKeyRingCache
 } from '../arfs/drive_key_ring_resolver';
 // Note: ArDrive class is not exported directly - use arDriveFactory() instead
