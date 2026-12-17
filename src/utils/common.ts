@@ -168,7 +168,14 @@ export function backupWallet(backupWalletPath: string, wallet: Wallet, owner: st
 		const backupFileName = 'ArDrive_Backup_' + owner + '.json';
 		const backupWalletFile = path.join(backupWalletPath, backupFileName);
 		console.log('Writing your ArDrive Wallet backup to %s', backupWalletFile);
-		fs.writeFileSync(backupWalletFile, JSON.stringify((wallet as JWKWallet).getPrivateKey()));
+		// `mode` only applies when the file is created, so restrict an existing backup through the descriptor before the key is written.
+		const fd = fs.openSync(backupWalletFile, 'w', 0o600);
+		try {
+			fs.fchmodSync(fd, 0o600);
+			fs.writeSync(fd, JSON.stringify((wallet as JWKWallet).getPrivateKey()));
+		} finally {
+			fs.closeSync(fd);
+		}
 		return 'Success!';
 	} catch (err) {
 		console.log(err);
