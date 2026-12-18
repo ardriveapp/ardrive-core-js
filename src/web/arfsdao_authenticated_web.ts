@@ -44,6 +44,7 @@ import {
 	fetchDriveKeyRecords,
 	withoutOrphanedRecords
 } from '../arfs/drive_key_ring_resolver';
+import { DRIVE_KEY_ID_TAG } from '../arfs/drive_key_versions';
 import {
 	ArFSPrivateDrive,
 	ArFSPrivateFolder,
@@ -263,7 +264,9 @@ export class ArFSDAOAuthenticatedWeb extends ArFSDAOAuthenticatedBase {
 				`${owner}`,
 				this.ignoredRecordsSnapshot()
 			),
-			held: () => false
+			held: () => false,
+			// The newest drive entity, read above, names a key in use: its records stay, whatever the lookup says
+			inUse: [tag(DRIVE_KEY_ID_TAG)]
 		});
 		if (records.length > 0) {
 			throw new DriveKeyVersionsUnsupportedError(

@@ -51,6 +51,8 @@ describe('orphaned drive-key records', () => {
 	let namedByDriveEntities: string[];
 	/** Whether the drive-entity query fails, as a gateway that is down. */
 	let driveQueryFails: boolean;
+	/** Called on each drive-entity query, before it is answered. */
+	let onDriveQuery: () => void;
 	let bodies = new Map<string, Buffer>();
 
 	const page = (nodes: GQLNodeInterface[]): GQLTransactionsResultInterface => ({
@@ -80,6 +82,7 @@ describe('orphaned drive-key records', () => {
 					)
 				);
 			}
+			onDriveQuery();
 			if (driveQueryFails) throw new Error('gateway down');
 			const named = namedByDriveEntities.filter((id) => query.includes(`"${id}"`));
 			return page(
@@ -102,6 +105,7 @@ describe('orphaned drive-key records', () => {
 		clearDriveKeyRingCache();
 		namedByDriveEntities = [];
 		driveQueryFails = false;
+		onDriveQuery = () => undefined;
 		gatewayApi = new GatewayAPI({ gatewayUrl: new URL('http://localhost:1'), maxRetriesPerRequest: 1 });
 		gqlRequest = stub(gatewayApi, 'gqlRequest');
 		stub(gatewayApi, 'getTxDataBounded').callsFake(async (id) => bodies.get(`${id}`)!);
@@ -166,6 +170,26 @@ describe('orphaned drive-key records', () => {
 			}
 			expect(query).to.include(`owners: ["${owner}"]`);
 			expect(query).to.include('"drive"');
+		});
+
+		it('asks so that an answer with errors beside it counts as unknown, not absent', async () => {
+			await kept([record(lost, [k0], hoursAgo(2))]);
+			expect(gqlRequest.firstCall.args[1]).to.deep.equal({ failOnErrors: true });
+		});
+
+		it('keeps one whose key a drive entity the caller read names, without asking the chain', async () => {
+			const records = [record(lost, [k0], hoursAgo(2))];
+			const left = await withoutOrphanedRecords({
+				gatewayApi,
+				driveId,
+				owner,
+				records,
+				held: () => false,
+				inUse: [undefined, lostId.toUpperCase()],
+				now
+			});
+			expect(left).to.deep.equal(records);
+			expect(gqlRequest.called).to.be.false;
 		});
 
 		it('a drive entity naming the key in capitals still keeps it', async () => {
@@ -262,6 +286,20 @@ describe('orphaned drive-key records', () => {
 			it('writes once the record is listed still and found to be an orphan', async () => {
 				const writing = await driveKeyForWriting({ gatewayApi, driveId, owner, driveKey: reading });
 				expect(writing.ring.current.id).to.equal(ORIGINAL_DRIVE_KEY_ID);
+			});
+
+			it('decides from the one listing its checks read, however long the lookup takes', async () => {
+				const listings = () =>
+					gqlRequest.getCalls().filter((c) => (c.args[0] as { query: string }).query.includes('"drive-key"'))
+						.length;
+				const before = listings();
+				// Each drive-entity lookup takes over a minute: a second listing would be read fresh
+				onDriveQuery = () => {
+					clock += 61_000;
+				};
+				const writing = await driveKeyForWriting({ gatewayApi, driveId, owner, driveKey: reading });
+				expect(writing.ring.current.id).to.equal(ORIGINAL_DRIVE_KEY_ID);
+				expect(listings() - before).to.equal(1);
 			});
 
 			it('stays refused when a gateway no longer lists the record', async () => {

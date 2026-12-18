@@ -2431,7 +2431,9 @@ export class ArFSDAO extends ArFSDAOAnonymous implements IArFSDAO {
 			driveId: `${driveId}`,
 			owner: `${owner}`,
 			records: fetched,
-			held: (keyId) => ringKey?.ring.byId(keyId) !== undefined
+			held: (keyId) => ringKey?.ring.byId(keyId) !== undefined,
+			// The newest drive entity, read above, names a key in use: its records stay, whatever the lookup says
+			inUse: [tag(DRIVE_KEY_ID_TAG)]
 		});
 		if (ringKey) {
 			// Records it doesn't open (another password's, or junk) don't stop it reading: the key is not

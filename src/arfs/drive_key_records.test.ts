@@ -502,6 +502,32 @@ describe('drive-key records no password opens', function () {
 			);
 		});
 
+		describe('when the newest drive entity names the key but the lookup misses it', () => {
+			beforeEach(async () => {
+				records = [minedHoursAgo(realRecord(), 3)];
+				latest = await driveNode(txId('drive-latest'), k1.bytes, keyId);
+				(gatewayApi.gqlRequest as SinonStub).callsFake(async ({ query }: { query: string }) => {
+					if (query.includes('"drive-key"')) return page(records);
+					// The lookup by key id finds nothing: a gateway yet to index it
+					if (query.includes('"Drive-Key-Id"')) return page([]);
+					return page([query.includes('HEIGHT_ASC') ? first : latest]);
+				});
+			});
+
+			it('the old password is still told the password changed', async () => {
+				expect(await thrown(() => dao.getPrivateDriveKey(EID(driveId), password))).to.be.instanceOf(
+					DrivePasswordChangedError
+				);
+			});
+
+			it('the web build still says it can’t open a drive whose password changed', async () => {
+				const web = new ArFSDAOAuthenticatedWeb(new ArweaveSigner(wallet.getPrivateKey()), gatewayApi);
+				expect(
+					await thrown(() => web.getPrivateDriveKey(EID(driveId), password, ADDR(owner)))
+				).to.be.instanceOf(DriveKeyVersionsUnsupportedError);
+			});
+		});
+
 		it('the web build opens the drive', async () => {
 			records = [minedHoursAgo(junkRecord(), 2)];
 			const web = new ArFSDAOAuthenticatedWeb(new ArweaveSigner(wallet.getPrivateKey()), gatewayApi);

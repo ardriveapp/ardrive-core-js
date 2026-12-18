@@ -293,6 +293,8 @@ export async function withoutOrphanedRecords(params: {
 	records: DriveKeyRecordTx[];
 	/** Whether the caller holds the key with this id: a key the caller holds is never an orphan's. */
 	held: (keyId: string) => boolean;
+	/** Key ids a drive entity the caller already read names: in use, so never an orphan's. */
+	inUse?: readonly (string | undefined)[];
 	/** Now, in ms since the epoch. */
 	now?: number;
 }): Promise<DriveKeyRecordTx[]> {
@@ -301,7 +303,10 @@ export async function withoutOrphanedRecords(params: {
 	const old = (r: DriveKeyRecordTx) => r.minedAtMs !== undefined && now - r.minedAtMs > ORPHANED_RECORD_MIN_AGE_MS;
 	// A key with any record pending or within the hour is no orphan, however old its other records
 	const young = new Set(records.filter((r) => !old(r)).map((r) => r.keyId));
-	const candidates = [...new Set(records.map((r) => r.keyId))].filter((id) => !held(id) && !young.has(id));
+	const inUse = new Set((params.inUse ?? []).flatMap((id) => (id ? [id.toLowerCase()] : [])));
+	const candidates = [...new Set(records.map((r) => r.keyId))].filter(
+		(id) => !held(id) && !young.has(id) && !inUse.has(id)
+	);
 	if (candidates.length === 0) return records;
 	const orphans = new Set<string>();
 	try {
@@ -337,7 +342,9 @@ async function driveEntityNamesKey(
 			],
 			owner: params.owner as never,
 			first: 1
-		})
+		}),
+		// An answer with errors beside it may leave the entity out: unknown, not absent
+		{ failOnErrors: true }
 	);
 	return edges.some(({ node }) =>
 		node.tags.some((t) => t.name === DRIVE_KEY_ID_TAG && t.value.toLowerCase() === keyId)
@@ -500,22 +507,23 @@ export async function driveKeyForWriting(params: {
 	// A ring that already lacks a key on the drive stays behind, whatever a lagging gateway says now, unless
 	// every record it lacks was named to ignore, or is listed still and found to be an orphan. A gateway that
 	// no longer lists a record is no evidence it was given up.
+	// The orphans are found in the same listing the checks below read, so a later listing that leaves a
+	// record out can't stand in for the one that found it given up.
+	let checked: ResolvedDriveKeyRing | undefined;
 	if (driveKey instanceof RingDriveKey && !driveKey.whole) {
 		const lacking = driveKey.unopenedTxIds.filter((id) => !ignored.has(id));
-		const orphaned =
-			lacking.length === 0
-				? []
-				: await resolveFromRecords(params, WRITE_RECORDS_MAX_AGE_MS).then(
-						(r) => r.orphanedTxIds ?? [],
-						() => []
-					);
+		if (lacking.length > 0) {
+			checked = await resolveFromRecords(params, WRITE_RECORDS_MAX_AGE_MS).catch(() => undefined);
+		}
+		const orphaned = checked?.orphanedTxIds ?? [];
 		if (driveKey.unopenedTxIds.length === 0 || !lacking.every((id) => orphaned.includes(id))) {
 			throw new DriveKeyOutdatedError(params.driveId, driveKey.unopenedTxIds);
 		}
 	}
 	// Every write checks the records as of the last minute, a ring already resolved included: it is
 	// checked by its newest key, which a password changed elsewhere since leaves behind.
-	const { ring, whole, outdated, unopenedTxIds } = await resolveFromRecords(params, WRITE_RECORDS_MAX_AGE_MS);
+	const { ring, whole, outdated, unopenedTxIds } =
+		checked ?? (await resolveFromRecords(params, WRITE_RECORDS_MAX_AGE_MS));
 	if (outdated || !whole || (driveKey instanceof RingDriveKey && ring.current.id !== driveKey.ring.current.id)) {
 		throw new DriveKeyOutdatedError(params.driveId, unopenedTxIds);
 	}
