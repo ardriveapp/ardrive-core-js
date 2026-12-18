@@ -105,6 +105,10 @@ export interface DriveKeyRecordTx {
 	readonly keyId: string;
 	readonly iv: Uint8Array;
 	readonly data: Uint8Array;
+	/** Its `Drive-Key-Id` tag as posted, before the key id was lowercased. */
+	readonly keyIdTag?: string;
+	/** When its block was mined, in ms since the epoch; undefined while pending. */
+	readonly minedAtMs?: number;
 }
 
 export interface ResolvedDriveKeyRing {
@@ -164,14 +168,15 @@ function wellFormedRecord(
 	node: { owner?: { address?: string }; tags: { name: string; value: string }[] },
 	driveId: string,
 	owner: string
-): { keyId: string; iv: Uint8Array } | undefined {
+): { keyId: string; keyIdTag: string; iv: Uint8Array } | undefined {
 	const tag = (name: string) => node.tags.find((t) => t.name === name)?.value;
 	if (node.owner?.address !== owner) return undefined;
 	if (tag('Entity-Type') !== DRIVE_KEY_ENTITY_TYPE) return undefined;
 	if (tag('Drive-Id')?.toLowerCase() !== driveId.toLowerCase()) return undefined;
 	if (tag('Cipher') !== CIPHER_AES_256_GCM) return undefined;
-	const keyId = tag(DRIVE_KEY_ID_TAG)?.toLowerCase();
-	if (!keyId || keyId === ORIGINAL_DRIVE_KEY_ID || keyId === NIL_UUID) return undefined;
+	const keyIdTag = tag(DRIVE_KEY_ID_TAG);
+	const keyId = keyIdTag?.toLowerCase();
+	if (!keyIdTag || !keyId || keyId === ORIGINAL_DRIVE_KEY_ID || keyId === NIL_UUID) return undefined;
 	if (!uuidValidate(keyId) || uuidVersion(keyId) !== 4) return undefined;
 	const cipherIV = tag('Cipher-IV');
 	if (!cipherIV) return undefined;
@@ -181,7 +186,7 @@ function wellFormedRecord(
 	} catch {
 		return undefined;
 	}
-	return iv.length === 12 ? { keyId, iv } : undefined;
+	return iv.length === 12 ? { keyId, keyIdTag, iv } : undefined;
 }
 
 /**
@@ -200,6 +205,7 @@ export async function fetchDriveKeyRecords(
 		id: string;
 		owner?: { address?: string };
 		data?: { size?: string | number };
+		block?: { timestamp?: number } | null;
 		tags: { name: string; value: string }[];
 	}[] = [];
 	let cursor = '';
@@ -234,7 +240,15 @@ export async function fetchDriveKeyRecords(
 			if (error instanceof TxDataTooLargeError && Number(node.data?.size ?? 0) > MAX_RECORD_BYTES) continue;
 			throw error;
 		}
-		records.push({ txId: node.id, keyId: formed.keyId, iv: formed.iv, data: new Uint8Array(data) });
+		const timestamp = node.block?.timestamp;
+		records.push({
+			txId: node.id,
+			keyId: formed.keyId,
+			keyIdTag: formed.keyIdTag,
+			iv: formed.iv,
+			data: new Uint8Array(data),
+			minedAtMs: typeof timestamp === 'number' && Number.isFinite(timestamp) ? timestamp * 1000 : undefined
+		});
 	}
 	return records;
 }
@@ -247,7 +261,81 @@ export function withoutIgnored(
 	return ignored.size === 0 ? records : records.filter((r) => !ignored.has(r.txId));
 }
 
+/**
+ * How long ago a record must have been mined before it can be an orphan (ArweaveFS.md, "Orphaned records"):
+ * a password change in progress posts its drive entity within minutes of its record.
+ */
+export const ORPHANED_RECORD_MIN_AGE_MS = 60 * 60 * 1000;
+
+/**
+ * `records` without the orphans among them (ArweaveFS.md, "Orphaned records"): the records of a password
+ * change a client gave up, under a key nothing was written with. A record is an orphan when its key is not
+ * one the caller holds, every record of that key was mined over an hour ago, and no drive entity the owner
+ * posted names the key. When the chain can't be asked, nothing is left out. Checked on each call, never kept,
+ * so a record whose key comes into use counts again.
+ *
+ * Only the owner's records are read at all, so this gives no one else a way to change a drive's key.
+ */
+export async function withoutOrphanedRecords(params: {
+	gatewayApi: GatewayAPI;
+	driveId: string;
+	owner: string;
+	records: DriveKeyRecordTx[];
+	/** Whether the caller holds the key with this id: a key the caller holds is never an orphan's. */
+	held: (keyId: string) => boolean;
+	/** Now, in ms since the epoch. */
+	now?: number;
+}): Promise<DriveKeyRecordTx[]> {
+	const { records, held } = params;
+	const now = params.now ?? Date.now();
+	const old = (r: DriveKeyRecordTx) => r.minedAtMs !== undefined && now - r.minedAtMs > ORPHANED_RECORD_MIN_AGE_MS;
+	// A key with any record pending or within the hour is no orphan, however old its other records
+	const young = new Set(records.filter((r) => !old(r)).map((r) => r.keyId));
+	const candidates = [...new Set(records.map((r) => r.keyId))].filter((id) => !held(id) && !young.has(id));
+	if (candidates.length === 0) return records;
+	const orphans = new Set<string>();
+	try {
+		// One key at a time: a page of another key's drive entities can't hide it
+		for (const keyId of candidates) {
+			const tags = records.filter((r) => r.keyId === keyId).map((r) => r.keyIdTag ?? keyId);
+			if (!(await driveEntityNamesKey(params, keyId, tags))) orphans.add(keyId);
+		}
+	} catch {
+		return records;
+	}
+	return orphans.size === 0 ? records : records.filter((r) => !orphans.has(r.keyId));
+}
+
+/**
+ * Whether a drive entity the owner posted names `keyId`: a finished password change always posts one. Asked
+ * in each case the ids may be written in, since a miss would leave a real change out.
+ */
+async function driveEntityNamesKey(
+	params: { gatewayApi: GatewayAPI; driveId: string; owner: string },
+	keyId: string,
+	keyIdTags: string[]
+): Promise<boolean> {
+	const spellings = (...values: string[]) => [
+		...new Set(values.flatMap((v) => [v, v.toLowerCase(), v.toUpperCase()]))
+	];
+	const { edges } = await params.gatewayApi.gqlRequest(
+		buildQuery({
+			tags: [
+				{ name: 'Entity-Type', value: 'drive' },
+				{ name: 'Drive-Id', value: spellings(params.driveId) },
+				{ name: DRIVE_KEY_ID_TAG, value: spellings(keyId, ...keyIdTags) }
+			],
+			owner: params.owner as never,
+			first: 1
+		})
+	);
+	return edges.some(({ node }) =>
+		node.tags.some((t) => t.name === DRIVE_KEY_ID_TAG && t.value.toLowerCase() === keyId)
+	);
+}
+
 /** The records whose key is not on `ring`. */
+
 function unopenedOf(ring: DriveKeyRing, records: DriveKeyRecordTx[]): string[] {
 	return records.filter((r) => ring.byId(r.keyId) === undefined).map((r) => r.txId);
 }
@@ -323,7 +411,18 @@ function resolveFromRecords(
 	const held = resolved.get(id);
 	if (held && Date.now() - held.at <= maxAgeMs) return held.ring;
 	const ring = fetchDriveKeyRecords(params.gatewayApi, params.driveId, params.owner, params.ignoredRecords).then(
-		(records) => ringFromRecords(params.driveId, driveKey.keyData, withoutIgnored(records, params.ignoredRecords))
+		async (fetched) => {
+			const records = withoutIgnored(fetched, params.ignoredRecords);
+			const first = ringFromRecords(params.driveId, driveKey.keyData, records);
+			if (first.unopenedTxIds.length === 0) return first;
+			// A record the key doesn't open may be an orphan: a change given up, which counts for nothing
+			const live = await withoutOrphanedRecords({
+				...params,
+				records,
+				held: (keyId) => first.ring.byId(keyId) !== undefined
+			});
+			return live.length === records.length ? first : ringFromRecords(params.driveId, driveKey.keyData, live);
+		}
 	);
 	const entry = { ring, at: Date.now() };
 	// A failed read is not remembered: the next one tries again.

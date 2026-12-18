@@ -1,0 +1,232 @@
+import { expect } from 'chai';
+import { SinonStub, restore, stub } from 'sinon';
+import { DriveSignatureType, GQLNodeInterface, GQLTransactionsResultInterface } from '../types';
+import { VersionedDriveKey } from '../types/entity_key';
+import { GatewayAPI } from '../utils/gateway_api';
+import {
+	DriveKeyOutdatedError,
+	DriveKeyRecordTx,
+	ORPHANED_RECORD_MIN_AGE_MS,
+	clearDriveKeyRingCache,
+	driveKeyForReading,
+	driveKeyForWriting,
+	withoutOrphanedRecords
+} from './drive_key_ring_resolver';
+import { DriveKeyVersion, ORIGINAL_DRIVE_KEY_ID, sealDriveKeyRecord } from './drive_key_versions';
+
+/**
+ * ArweaveFS.md, "Orphaned records": a client that gives up a password change leaves its drive-key record
+ * behind, under a key nothing was written with. A reader leaves it out once it is over an hour old and no
+ * drive entity the owner posted names its key; until then, or when the chain can't be asked, it counts.
+ */
+describe('orphaned drive-key records', () => {
+	const driveId = '6939b9e0-cc98-42cb-bae0-5888eca78885';
+	const owner = 'drive-owner-address-000000000000000000000000';
+	const k1Id = '3f0e6c1a-8d2b-4f57-9a61-0c5d7e2b4a10';
+	const lostId = 'b7a4d9e2-15c3-4e88-a0f6-92d1c3b5e7f4';
+	const k0 = new DriveKeyVersion(ORIGINAL_DRIVE_KEY_ID, new Uint8Array(32).fill(1));
+	const k1 = new DriveKeyVersion(k1Id, new Uint8Array(32).fill(2));
+	// The key of the change another client gave up: it was never written with
+	const lost = new DriveKeyVersion(lostId, new Uint8Array(32).fill(3));
+	const asDriveKey = (k: DriveKeyVersion) => new VersionedDriveKey(Buffer.from(k.bytes), DriveSignatureType.v2);
+
+	const now = 1_800_000_000_000;
+	const hoursAgo = (h: number) => now - h * 60 * 60 * 1000;
+
+	function record(key: DriveKeyVersion, earlier: DriveKeyVersion[], minedAtMs?: number, txId?: string) {
+		const sealed = sealDriveKeyRecord({ driveId, key, earlier });
+		return {
+			txId: txId ?? `record-${key.id}`,
+			keyId: key.id,
+			keyIdTag: key.id,
+			iv: sealed.iv,
+			data: sealed.data,
+			minedAtMs
+		};
+	}
+
+	let gatewayApi: GatewayAPI;
+	let gqlRequest: SinonStub;
+	/** The key ids a drive entity the owner posted names. */
+	let namedByDriveEntities: string[];
+	/** Whether the drive-entity query fails, as a gateway that is down. */
+	let driveQueryFails: boolean;
+	let bodies = new Map<string, Buffer>();
+
+	const page = (nodes: GQLNodeInterface[]): GQLTransactionsResultInterface => ({
+		pageInfo: { hasNextPage: false },
+		edges: nodes.map((node) => ({ cursor: node.id, node }))
+	});
+
+	/** The gateway: lists `records` for a drive-key query, and answers a drive-entity query by key id. */
+	function gatewayHas(records: DriveKeyRecordTx[]) {
+		gqlRequest.callsFake(async ({ query }: { query: string }) => {
+			if (query.includes('"drive-key"')) {
+				return page(
+					records.map(
+						(r) =>
+							({
+								id: r.txId,
+								owner: { address: owner },
+								block: r.minedAtMs === undefined ? null : { height: 1, timestamp: r.minedAtMs / 1000 },
+								tags: [
+									{ name: 'Entity-Type', value: 'drive-key' },
+									{ name: 'Cipher', value: 'AES256-GCM' },
+									{ name: 'Drive-Id', value: driveId },
+									{ name: 'Drive-Key-Id', value: r.keyIdTag ?? r.keyId },
+									{ name: 'Cipher-IV', value: Buffer.from(r.iv).toString('base64') }
+								]
+							}) as unknown as GQLNodeInterface
+					)
+				);
+			}
+			if (driveQueryFails) throw new Error('gateway down');
+			const named = namedByDriveEntities.filter((id) => query.includes(`"${id}"`));
+			return page(
+				named.map(
+					(id) =>
+						({
+							id: `drive-${id}`,
+							tags: [
+								{ name: 'Entity-Type', value: 'drive' },
+								{ name: 'Drive-Key-Id', value: id }
+							]
+						}) as GQLNodeInterface
+				)
+			);
+		});
+		bodies = new Map(records.map((r) => [r.txId, Buffer.from(r.data)]));
+	}
+
+	beforeEach(() => {
+		clearDriveKeyRingCache();
+		namedByDriveEntities = [];
+		driveQueryFails = false;
+		gatewayApi = new GatewayAPI({ gatewayUrl: new URL('http://localhost:1'), maxRetriesPerRequest: 1 });
+		gqlRequest = stub(gatewayApi, 'gqlRequest');
+		stub(gatewayApi, 'getTxDataBounded').callsFake(async (id) => bodies.get(`${id}`)!);
+		gatewayHas([]);
+	});
+	afterEach(() => restore());
+
+	const kept = async (records: DriveKeyRecordTx[], held: (id: string) => boolean = () => false) =>
+		(await withoutOrphanedRecords({ gatewayApi, driveId, owner, records, held, now })).map((r) => r.txId);
+
+	describe('withoutOrphanedRecords', () => {
+		it('leaves out a record over an hour old whose key no drive entity names', async () => {
+			expect(await kept([record(lost, [k0], hoursAgo(2))])).to.deep.equal([]);
+		});
+
+		it('keeps one whose key a drive entity names: a finished change', async () => {
+			namedByDriveEntities = [lostId];
+			expect(await kept([record(lost, [k0], hoursAgo(2))])).to.deep.equal([`record-${lostId}`]);
+		});
+
+		it('keeps one mined within the hour: a change still in progress', async () => {
+			expect(await kept([record(lost, [k0], hoursAgo(0.5))])).to.deep.equal([`record-${lostId}`]);
+			expect(gqlRequest.called).to.be.false;
+		});
+
+		it('counts the hour exactly: one mined an hour ago to the millisecond still counts', async () => {
+			const atTheHour = record(lost, [k0], now - ORPHANED_RECORD_MIN_AGE_MS);
+			expect(await kept([atTheHour])).to.deep.equal([`record-${lostId}`]);
+			const pastIt = record(lost, [k0], now - ORPHANED_RECORD_MIN_AGE_MS - 1);
+			expect(await kept([pastIt])).to.deep.equal([]);
+		});
+
+		it('keeps a pending one', async () => {
+			expect(await kept([record(lost, [k0], undefined)])).to.deep.equal([`record-${lostId}`]);
+		});
+
+		it('keeps every record of a key while any of them is young', async () => {
+			const old = record(lost, [k0], hoursAgo(5), 'old-repost');
+			const young = record(lost, [k0], hoursAgo(0.1), 'young-repost');
+			expect(await kept([old, young])).to.deep.equal(['old-repost', 'young-repost']);
+		});
+
+		it('keeps one whose key the caller holds, without asking the chain', async () => {
+			expect(await kept([record(lost, [k0], hoursAgo(2))], (id) => id === lostId)).to.deep.equal([
+				`record-${lostId}`
+			]);
+			expect(gqlRequest.called).to.be.false;
+		});
+
+		it('keeps everything when the chain can’t be asked', async () => {
+			gqlRequest.rejects(new Error('gateway down'));
+			const records = [record(lost, [k0], hoursAgo(2)), record(k1, [k0], hoursAgo(3))];
+			expect(await kept(records)).to.deep.equal(records.map((r) => r.txId));
+		});
+
+		it('asks for the key id and drive id in every case they may be posted in', async () => {
+			const upper = { ...record(lost, [k0], hoursAgo(2)), keyIdTag: lostId.toUpperCase() };
+			await kept([upper]);
+			const { query } = gqlRequest.firstCall.args[0] as { query: string };
+			for (const v of [lostId, lostId.toUpperCase(), driveId, driveId.toUpperCase()]) {
+				expect(query).to.include(`"${v}"`);
+			}
+			expect(query).to.include(`owners: ["${owner}"]`);
+			expect(query).to.include('"drive"');
+		});
+
+		it('a drive entity naming the key in capitals still keeps it', async () => {
+			gqlRequest.resolves(
+				page([
+					{
+						id: 'drive-tx',
+						tags: [{ name: 'Drive-Key-Id', value: lostId.toUpperCase() }]
+					} as GQLNodeInterface
+				])
+			);
+			expect(await kept([record(lost, [k0], hoursAgo(2))])).to.deep.equal([`record-${lostId}`]);
+		});
+	});
+
+	describe('reading and writing a drive', () => {
+		beforeEach(() => stub(Date, 'now').returns(now));
+
+		it('the original key writes a drive whose only change was given up', async () => {
+			gatewayHas([record(lost, [k0], hoursAgo(2))]);
+			const writing = await driveKeyForWriting({ gatewayApi, driveId, owner, driveKey: asDriveKey(k0) });
+			expect(writing.ring.current.id).to.equal(ORIGINAL_DRIVE_KEY_ID);
+			expect(writing.whole).to.be.true;
+		});
+
+		it('but not while the change may still be in progress', async () => {
+			gatewayHas([record(lost, [k0], hoursAgo(0.5))]);
+			const error = await driveKeyForWriting({ gatewayApi, driveId, owner, driveKey: asDriveKey(k0) }).then(
+				() => undefined,
+				(e) => e
+			);
+			expect(error).to.be.instanceOf(DriveKeyOutdatedError);
+		});
+
+		it('the newest key writes beside a change given up after it', async () => {
+			namedByDriveEntities = [k1Id];
+			gatewayHas([record(k1, [k0], hoursAgo(3)), record(lost, [k0, k1], hoursAgo(2))]);
+			const reading = await driveKeyForReading({ gatewayApi, driveId, owner, driveKey: asDriveKey(k1) });
+			expect(reading.whole).to.be.true;
+			expect(reading.unopenedTxIds).to.deep.equal([]);
+			const writing = await driveKeyForWriting({ gatewayApi, driveId, owner, driveKey: asDriveKey(k1) });
+			expect(writing.ring.current.id).to.equal(k1Id);
+		});
+
+		it('a finished change still makes an older key outdated', async () => {
+			namedByDriveEntities = [k1Id];
+			gatewayHas([record(k1, [k0], hoursAgo(3)), record(lost, [k0, k1], hoursAgo(2))]);
+			const error = await driveKeyForWriting({ gatewayApi, driveId, owner, driveKey: asDriveKey(k0) }).then(
+				() => undefined,
+				(e) => e
+			);
+			expect(error).to.be.instanceOf(DriveKeyOutdatedError);
+			expect((error as DriveKeyOutdatedError).unopenedTxIds).to.deep.equal([`record-${k1Id}`]);
+		});
+
+		it('keeps the record when the chain can’t be asked whether its key is in use', async () => {
+			gatewayHas([record(lost, [k0], hoursAgo(2))]);
+			driveQueryFails = true;
+			const reading = await driveKeyForReading({ gatewayApi, driveId, owner, driveKey: asDriveKey(k0) });
+			expect(reading.whole).to.be.false;
+			expect(reading.unopenedTxIds).to.deep.equal([`record-${lostId}`]);
+		});
+	});
+});

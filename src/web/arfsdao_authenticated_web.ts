@@ -39,7 +39,11 @@ import { buildQuery, DESCENDING_ORDER } from '../utils/query';
 import { parseDriveSignatureType } from '../utils/common_browser';
 import { assertDriveCipher, driveDecrypt } from '../utils/crypto';
 import { openDriveWithSignerPassword } from './crypto_web';
-import { DriveKeyVersionsUnsupportedError, fetchDriveKeyRecords } from '../arfs/drive_key_ring_resolver';
+import {
+	DriveKeyVersionsUnsupportedError,
+	fetchDriveKeyRecords,
+	withoutOrphanedRecords
+} from '../arfs/drive_key_ring_resolver';
 import {
 	ArFSPrivateDrive,
 	ArFSPrivateFolder,
@@ -246,13 +250,21 @@ export class ArFSDAOAuthenticatedWeb extends ArFSDAOAuthenticatedBase {
 		assertDriveCipher(cipher);
 
 		// The web build doesn't read drive-key records yet: a drive whose password was changed would have
-		// both its passwords called wrong. Records the user named to ignore don't count.
-		const records = await fetchDriveKeyRecords(
-			this.gatewayApi,
-			`${driveId}`,
-			`${owner}`,
-			this.ignoredRecordsSnapshot()
-		);
+		// both its passwords called wrong. Records the user named to ignore don't count, nor do those of a
+		// password change given up (ArweaveFS.md, "Orphaned records"): this build holds no key but the one
+		// the password makes, whose drive has no records.
+		const records = await withoutOrphanedRecords({
+			gatewayApi: this.gatewayApi,
+			driveId: `${driveId}`,
+			owner: `${owner}`,
+			records: await fetchDriveKeyRecords(
+				this.gatewayApi,
+				`${driveId}`,
+				`${owner}`,
+				this.ignoredRecordsSnapshot()
+			),
+			held: () => false
+		});
 		if (records.length > 0) {
 			throw new DriveKeyVersionsUnsupportedError(
 				`${driveId}`,

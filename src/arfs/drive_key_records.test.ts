@@ -463,6 +463,53 @@ describe('drive-key records no password opens', function () {
 		});
 	});
 
+	// ArweaveFS.md, "Orphaned records": a change another client gave up leaves a record no password opens and no
+	// drive entity names. Once it is over an hour old it counts for nothing.
+	describe('a password change given up', () => {
+		const minedHoursAgo = (n: GQLNodeInterface, hours: number): GQLNodeInterface =>
+			({ ...n, block: { height: 1, timestamp: Math.floor((Date.now() - hours * 3_600_000) / 1000) } }) as never;
+
+		it('over an hour ago: the password opens the drive and writes, as if it never happened', async () => {
+			records = [minedHoursAgo(junkRecord(), 2)];
+			const key = await dao.getPrivateDriveKey(EID(driveId), password);
+			expect(key.keyData.equals(original)).to.be.true;
+			const writing = await dao.driveKeyForWriting(EID(driveId), key, ADDR(owner));
+			expect(writing.keyData.equals(original)).to.be.true;
+		});
+
+		it('within the hour: the password is still told the password changed', async () => {
+			records = [minedHoursAgo(junkRecord(), 0.5)];
+			expect(await thrown(() => dao.getPrivateDriveKey(EID(driveId), password))).to.be.instanceOf(
+				DrivePasswordChangedError
+			);
+		});
+
+		it('beside a finished change: the new password is whole, and writes', async () => {
+			records = [minedHoursAgo(realRecord(), 3), minedHoursAgo(junkRecord(), 2)];
+			latest = await driveNode(txId('drive-latest'), k1.bytes, keyId);
+			const key = (await dao.getPrivateDriveKey(EID(driveId), 'the new password')) as RingDriveKey;
+			expect(key.whole).to.be.true;
+			expect(key.unopenedTxIds).to.deep.equal([]);
+			const writing = (await dao.driveKeyForWriting(EID(driveId), key, ADDR(owner))) as RingDriveKey;
+			expect(writing.ring.current.id).to.equal(keyId);
+		});
+
+		it('a finished change is never taken for one given up: the old password is told it changed', async () => {
+			records = [minedHoursAgo(realRecord(), 3)];
+			latest = await driveNode(txId('drive-latest'), k1.bytes, keyId);
+			expect(await thrown(() => dao.getPrivateDriveKey(EID(driveId), password))).to.be.instanceOf(
+				DrivePasswordChangedError
+			);
+		});
+
+		it('the web build opens the drive', async () => {
+			records = [minedHoursAgo(junkRecord(), 2)];
+			const web = new ArFSDAOAuthenticatedWeb(new ArweaveSigner(wallet.getPrivateKey()), gatewayApi);
+			const key = await web.getPrivateDriveKey(EID(driveId), password, ADDR(owner));
+			expect(key.keyData.equals(original)).to.be.true;
+		});
+	});
+
 	describe('the original key on DrivePasswordChangedError never reaches output', () => {
 		it('is in neither JSON nor inspect output, in any encoding, nor the message', async () => {
 			records = [junkRecord()];

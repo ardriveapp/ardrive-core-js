@@ -207,7 +207,13 @@ import {
 import { assertDataRootsMatch, rePrepareV2Tx } from '../utils/arfsdao_utils';
 import { TurboUploadDataItemResponse } from '@ardrive/turbo-sdk';
 import { ArFSDataToUpload, ArFSFolderToUpload } from './arfs_file_wrapper';
-import { DriveKey, EntityKey, withDriveKeyDerivation } from '../types/entity_key';
+import {
+	DriveKey,
+	EntityKey,
+	getDriveKeyDerivation,
+	getDriveSignatureType,
+	withDriveKeyDerivation
+} from '../types/entity_key';
 import { DrivePrivacy } from '../types/type_guards';
 import { DriveSignatureInfo, DriveSignatureType } from '../types/types';
 import { errorMessage } from '../utils/error_message';
@@ -221,7 +227,8 @@ import {
 	driveStateProtectionFor,
 	openWithDriveKey,
 	fetchDriveKeyRecords,
-	openDriveKeyRecordsWithPassword
+	openDriveKeyRecordsWithPassword,
+	withoutOrphanedRecords
 } from './drive_key_ring_resolver';
 import { DRIVE_KEY_ARGON2ID_V1 } from '../utils/drive_key_argon2id';
 import { EntityDecryptionError, InvalidFileStateException } from '../types/exceptions';
@@ -2406,17 +2413,39 @@ export class ArFSDAO extends ArFSDAOAnonymous implements IArFSDAO {
 
 		// A drive whose password was changed: the password opens its drive-key records, and so every key.
 		// Records the user named to ignore are left out, as if the drive didn't have them.
-		const records = await fetchDriveKeyRecords(
+		const fetched = await fetchDriveKeyRecords(
 			this.gatewayApi,
 			`${driveId}`,
 			`${owner}`,
 			this.ignoredRecordsSnapshot()
 		);
-		const ringKey = await openDriveKeyRecordsWithPassword({ password, wallet, driveId: `${driveId}`, records });
+		const ringKey = await openDriveKeyRecordsWithPassword({
+			password,
+			wallet,
+			driveId: `${driveId}`,
+			records: fetched
+		});
+		// The records of a password change given up count for nothing (ArweaveFS.md, "Orphaned records")
+		const records = await withoutOrphanedRecords({
+			gatewayApi: this.gatewayApi,
+			driveId: `${driveId}`,
+			owner: `${owner}`,
+			records: fetched,
+			held: (keyId) => ringKey?.ring.byId(keyId) !== undefined
+		});
 		if (ringKey) {
 			// Records it doesn't open (another password's, or junk) don't stop it reading: the key is not
 			// whole, so writes refuse until the user opens or ignores them (ArweaveFS.md, "Rules for a reader")
-			return ringKey;
+			const unopened = ringKey.unopenedTxIds.filter((id) => records.some((r) => r.txId === id));
+			return unopened.length === ringKey.unopenedTxIds.length
+				? ringKey
+				: new RingDriveKey(
+						ringKey.ring,
+						unopened.length === 0,
+						getDriveSignatureType(ringKey),
+						getDriveKeyDerivation(ringKey),
+						unopened
+					);
 		}
 
 		// Its first entry is under the original key whatever was written since: an old password opens that

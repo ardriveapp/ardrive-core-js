@@ -1176,15 +1176,20 @@ export class ArFSDAOAnonymous extends ArFSDAOType {
 	 * @param fileTxId - the transaction ID of the data to be download
 	 * @returns {Promise<Readable>}
 	 */
+	/**
+	 * A public file's data, as posted. Read from `/raw/`: at `/<txId>` a gateway serves what a manifest points
+	 * to, not the manifest. A gateway without `/raw/`, which answers 404 there, is asked at `/<txId>`.
+	 */
 	async getPublicDataStream(fileTxId: TransactionID): Promise<Readable> {
-		const dataTxUrl = `${gatewayUrlForArweave(this.arweave).href}${fileTxId}`;
-		const requestConfig: AxiosRequestConfig = {
-			method: 'get',
-			url: dataTxUrl,
-			responseType: 'stream'
-		};
-		const response = await axios(requestConfig);
-		return response.data;
+		const gateway = gatewayUrlForArweave(this.arweave).href;
+		const stream = (url: string) => axios({ method: 'get', url, responseType: 'stream' } as AxiosRequestConfig);
+		try {
+			return (await stream(`${gateway}raw/${fileTxId}`)).data;
+		} catch (error) {
+			if (!axios.isAxiosError(error) || error.response?.status !== 404) throw error;
+			(error.response.data as Readable | undefined)?.destroy?.();
+		}
+		return (await stream(`${gateway}${fileTxId}`)).data;
 	}
 
 	async downloadPublicFolder({
