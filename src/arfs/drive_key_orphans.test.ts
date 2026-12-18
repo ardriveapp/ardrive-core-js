@@ -2,11 +2,13 @@ import { expect } from 'chai';
 import { SinonStub, restore, stub } from 'sinon';
 import { DriveSignatureType, GQLNodeInterface, GQLTransactionsResultInterface } from '../types';
 import { VersionedDriveKey } from '../types/entity_key';
+import { CIPHER_AES_256_CTR, deriveFileKey } from '../utils/crypto';
 import { GatewayAPI } from '../utils/gateway_api';
 import {
 	DriveKeyOutdatedError,
 	DriveKeyRecordTx,
 	ORPHANED_RECORD_MIN_AGE_MS,
+	checkDataKey,
 	clearDriveKeyRingCache,
 	driveKeyForReading,
 	driveKeyForWriting,
@@ -272,6 +274,70 @@ describe('orphaned drive-key records', () => {
 			clock += 61_000;
 			expect((await driveKeyForReading({ gatewayApi, driveId, owner, driveKey: asDriveKey(k0) })).whole).to.be
 				.true;
+		});
+
+		const isListing = (c: { args: unknown[] }) => (c.args[0] as { query: string }).query.includes('"drive-key"');
+		const isNewestLookup = (c: { args: unknown[] }) => {
+			const { query } = c.args[0] as { query: string };
+			return !query.includes('"drive-key"') && !query.includes('"Drive-Key-Id"');
+		};
+
+		it('lists the records taking no partial answer: a page with errors may leave a record out', async () => {
+			gatewayHas([record(lost, [k0], hoursAgo(2))]);
+			await driveKeyForReading({ gatewayApi, driveId, owner, driveKey: asDriveKey(k0) });
+			const listings = gqlRequest.getCalls().filter(isListing);
+			expect(listings).to.not.be.empty;
+			for (const c of listings) expect(c.args[1]).to.deep.equal({ failOnErrors: true });
+		});
+
+		it('a write a record found to be an orphan let through asks the newest drive entity afresh', async () => {
+			gatewayHas([record(lost, [k0], hoursAgo(2))]);
+			await driveKeyForWriting({ gatewayApi, driveId, owner, driveKey: asDriveKey(k0) });
+			await driveKeyForWriting({ gatewayApi, driveId, owner, driveKey: asDriveKey(k0) });
+			const lookups = gqlRequest.getCalls().filter(isNewestLookup);
+			expect(lookups).to.have.length(2);
+			for (const c of lookups) expect(c.args[1]).to.deep.equal({ failOnErrors: true });
+		});
+
+		it('a drive with no records reuses its newest-entity check within the minute, as before', async () => {
+			await driveKeyForWriting({ gatewayApi, driveId, owner, driveKey: asDriveKey(k0) });
+			await driveKeyForWriting({ gatewayApi, driveId, owner, driveKey: asDriveKey(k0) });
+			expect(gqlRequest.getCalls().filter(isNewestLookup)).to.have.length(1);
+		});
+
+		it('what one gateway showed is never taken for what another would', async () => {
+			const other = new GatewayAPI({ gatewayUrl: new URL('http://localhost:2'), maxRetriesPerRequest: 1 });
+			stub(other, 'gqlRequest').callsFake((...args) => gqlRequest(...args));
+			stub(other, 'getTxDataBounded').callsFake(async (id) => bodies.get(`${id}`)!);
+			const read = (g: GatewayAPI) =>
+				driveKeyForReading({ gatewayApi: g, driveId, owner, driveKey: asDriveKey(k0) });
+			expect((await read(gatewayApi)).whole).to.be.true;
+			gatewayHas([record(lost, [k0], hoursAgo(0.5))]);
+			// The first gateway's read stands for it; the second is asked
+			expect((await read(gatewayApi)).whole).to.be.true;
+			expect((await read(other)).whole).to.be.false;
+		});
+
+		it('a ring read again for large data leaves orphans out too', async () => {
+			const fileId = 'abcdef01-0000-4000-8000-000000000000';
+			// Read while the drive showed no records: the key given is taken for the original
+			await driveKeyForReading({ gatewayApi, driveId, owner, driveKey: asDriveKey(k1) });
+			namedByDriveEntities = [k1Id];
+			gatewayHas([record(k1, [k0], hoursAgo(3)), record(lost, [k0, k1], hoursAgo(2))]);
+			await checkDataKey({
+				gatewayApi,
+				driveId,
+				owner,
+				driveKey: asDriveKey(k1),
+				fileId,
+				fileKey: await deriveFileKey(fileId, asDriveKey(k1)),
+				dataTxId: 'data-tx',
+				cipher: CIPHER_AES_256_CTR,
+				dataKeyIdTag: k1Id
+			});
+			const reading = await driveKeyForReading({ gatewayApi, driveId, owner, driveKey: asDriveKey(k1) });
+			expect(reading.whole).to.be.true;
+			expect(reading.ring.current.id).to.equal(k1Id);
 		});
 
 		describe('a key read while the change was in progress', () => {

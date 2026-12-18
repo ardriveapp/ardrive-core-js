@@ -154,14 +154,28 @@ export function clearDriveKeyRingCache(): void {
 	driveEntityKeyChecked.clear();
 }
 
+/** Which gateway answered: what one gateway showed is never taken for what another would. */
+const gatewayIds = new WeakMap<object, number>();
+let lastGatewayId = 0;
+function gatewayIdOf(gatewayApi: object): number {
+	let id = gatewayIds.get(gatewayApi);
+	if (id === undefined) {
+		id = ++lastGatewayId;
+		gatewayIds.set(gatewayApi, id);
+	}
+	return id;
+}
+
 function resolvedId(params: {
+	gatewayApi: GatewayAPI;
 	driveId: string;
 	owner: string;
 	driveKey: DriveKey;
 	ignoredRecords?: IgnoredDriveKeyRecords;
 }): string {
 	const ignored = [...(params.ignoredRecords ?? NO_IGNORED)].sort().join(',');
-	return `${params.owner}:${params.driveId}:${params.driveKey.keyData.toString('hex')}:${ignored}`;
+	const gateway = gatewayIdOf(params.gatewayApi);
+	return `${gateway}:${params.owner}:${params.driveId}:${params.driveKey.keyData.toString('hex')}:${ignored}`;
 }
 
 /** The largest `drive-key` record body (ArweaveFS.md): a real one is a few KiB. */
@@ -229,7 +243,9 @@ export async function fetchDriveKeyRecords(
 				owner: owner as never,
 				cursor,
 				withDataSize: true
-			})
+			}),
+			// A page with errors beside it may leave a record out: a ring read from it could pass for whole
+			{ failOnErrors: true }
 		);
 		nodes.push(...edges.map((e) => e.node));
 		if (!pageInfo?.hasNextPage || edges.length === 0) break;
@@ -410,6 +426,36 @@ export function resolveDriveKeyRing(params: {
 	return resolveFromRecords(params);
 }
 
+/**
+ * The ring a listing of the drive's records makes with `driveKey`'s key bytes, without the orphans among
+ * the records it doesn't open. `orphansChecked` when there were any to check: the result is then kept
+ * for {@link WRITE_RECORDS_MAX_AGE_MS} at most.
+ */
+async function ringFromListing(
+	params: {
+		gatewayApi: GatewayAPI;
+		driveId: string;
+		owner: string;
+		driveKey: DriveKey;
+		ignoredRecords?: IgnoredDriveKeyRecords;
+	},
+	fetched: DriveKeyRecordTx[]
+): Promise<{ resolved: ResolvedDriveKeyRing; orphansChecked: boolean }> {
+	const key = params.driveKey.keyData;
+	const records = withoutIgnored(fetched, params.ignoredRecords);
+	const first = ringFromRecords(params.driveId, key, records);
+	if (first.unopenedTxIds.length === 0) return { resolved: first, orphansChecked: false };
+	// A record the key doesn't open may be an orphan: a change given up, which counts for nothing
+	const live = await withoutOrphanedRecords({
+		...params,
+		records,
+		held: (keyId) => first.ring.byId(keyId) !== undefined
+	});
+	if (live.length === records.length) return { resolved: first, orphansChecked: true };
+	const orphanedTxIds = records.filter((r) => !live.includes(r)).map((r) => r.txId);
+	return { resolved: { ...ringFromRecords(params.driveId, key, live), orphanedTxIds }, orphansChecked: true };
+}
+
 /** The ring the drive's records make with `driveKey`'s key bytes, read again once older than `maxAgeMs`. */
 function resolveFromRecords(
 	params: {
@@ -421,7 +467,6 @@ function resolveFromRecords(
 	},
 	maxAgeMs = Infinity
 ): Promise<ResolvedDriveKeyRing> {
-	const { driveKey } = params;
 	// One copy of the ignored records for the cache key, the fetch and the filter, whatever changes meanwhile
 	params = { ...params, ignoredRecords: new Set(params.ignoredRecords ?? NO_IGNORED) };
 	const id = resolvedId(params);
@@ -433,20 +478,10 @@ function resolveFromRecords(
 	};
 	const ring = fetchDriveKeyRecords(params.gatewayApi, params.driveId, params.owner, params.ignoredRecords).then(
 		async (fetched) => {
-			const records = withoutIgnored(fetched, params.ignoredRecords);
-			const first = ringFromRecords(params.driveId, driveKey.keyData, records);
-			if (first.unopenedTxIds.length === 0) return first;
+			const { resolved: made, orphansChecked } = await ringFromListing(params, fetched);
 			// Whether a record is an orphan changes with time and with what the chain shows: never kept long
-			entry.reuseMs = WRITE_RECORDS_MAX_AGE_MS;
-			// A record the key doesn't open may be an orphan: a change given up, which counts for nothing
-			const live = await withoutOrphanedRecords({
-				...params,
-				records,
-				held: (keyId) => first.ring.byId(keyId) !== undefined
-			});
-			if (live.length === records.length) return first;
-			const orphanedTxIds = records.filter((r) => !live.includes(r)).map((r) => r.txId);
-			return { ...ringFromRecords(params.driveId, driveKey.keyData, live), orphanedTxIds };
+			if (orphansChecked) entry.reuseMs = WRITE_RECORDS_MAX_AGE_MS;
+			return made;
 		}
 	);
 	entry.ring = ring;
@@ -522,12 +557,15 @@ export async function driveKeyForWriting(params: {
 	}
 	// Every write checks the records as of the last minute, a ring already resolved included: it is
 	// checked by its newest key, which a password changed elsewhere since leaves behind.
-	const { ring, whole, outdated, unopenedTxIds } =
-		checked ?? (await resolveFromRecords(params, WRITE_RECORDS_MAX_AGE_MS));
+	const final = checked ?? (await resolveFromRecords(params, WRITE_RECORDS_MAX_AGE_MS));
+	const { ring, whole, outdated, unopenedTxIds } = final;
 	if (outdated || !whole || (driveKey instanceof RingDriveKey && ring.current.id !== driveKey.ring.current.id)) {
 		throw new DriveKeyOutdatedError(params.driveId, unopenedTxIds);
 	}
-	await assertRingHasDriveEntityKey(params, ring);
+	// A write that a record found to be an orphan let through asks the newest drive entity afresh, and
+	// takes no partial answer: it is the last word on whether the change was finished after all
+	const released = (final.orphanedTxIds?.length ?? 0) > 0;
+	await assertRingHasDriveEntityKey(params, ring, released);
 	return new RingDriveKey(ring, whole, getDriveSignatureType(driveKey), getDriveKeyDerivation(driveKey));
 }
 
@@ -555,11 +593,13 @@ const driveEntityKeyChecked = new Map<string, number>();
  */
 async function assertRingHasDriveEntityKey(
 	params: { gatewayApi: GatewayAPI; driveId: string; owner: string; driveKey: DriveKey },
-	ring: DriveKeyRing
+	ring: DriveKeyRing,
+	/** Ask the gateway whatever was found in the last minute, and refuse an answer with errors beside it. */
+	fresh = false
 ): Promise<void> {
-	const checked = `${params.owner}:${params.driveId}:${ring.current.id}`;
+	const checked = `${gatewayIdOf(params.gatewayApi)}:${params.owner}:${params.driveId}:${ring.current.id}`;
 	const at = driveEntityKeyChecked.get(checked);
-	if (at !== undefined && Date.now() - at <= WRITE_RECORDS_MAX_AGE_MS) return;
+	if (!fresh && at !== undefined && Date.now() - at <= WRITE_RECORDS_MAX_AGE_MS) return;
 	const result = await params.gatewayApi.gqlRequest(
 		buildQuery({
 			tags: [
@@ -568,7 +608,8 @@ async function assertRingHasDriveEntityKey(
 			],
 			owner: params.owner as never,
 			first: NEWEST_REVISIONS_LOOKUP
-		})
+		}),
+		{ failOnErrors: fresh }
 	);
 	// Newest first, except that within the newest block the later Unix-Time wins, as the entity builders pick
 	let newest = result.edges[0]?.node;
@@ -845,10 +886,14 @@ export async function checkDataKey(params: {
 			params.owner,
 			params.ignoredRecords
 		);
-		const refreshed = ringFromRecords(params.driveId, params.driveKey.keyData, records);
+		const { resolved: refreshed, orphansChecked } = await ringFromListing(params, records);
 		// Kept out of the cache unless it stands, so a later check doesn't take its labels either
 		if (known.hasVersions && !holdsAll(refreshed.ring, known)) throw e;
-		resolved.set(resolvedId(params), { ring: Promise.resolve(refreshed), at: Date.now() });
+		resolved.set(resolvedId(params), {
+			ring: Promise.resolve(refreshed),
+			at: Date.now(),
+			reuseMs: orphansChecked ? WRITE_RECORDS_MAX_AGE_MS : undefined
+		});
 		await check(refreshed.ring);
 	}
 }
