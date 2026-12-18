@@ -119,6 +119,8 @@ export interface ResolvedDriveKeyRing {
 	readonly outdated: boolean;
 	/** The records whose key is not on the ring. */
 	readonly unopenedTxIds: readonly string[];
+	/** The records listed and left out as orphans (ArweaveFS.md, "Orphaned records"). */
+	readonly orphanedTxIds?: readonly string[];
 }
 
 /**
@@ -130,7 +132,15 @@ export type IgnoredDriveKeyRecords = ReadonlySet<string>;
 
 const NO_IGNORED: IgnoredDriveKeyRecords = new Set();
 
-const resolved = new Map<string, { ring: Promise<ResolvedDriveKeyRing>; at: number }>();
+const resolved = new Map<
+	string,
+	{
+		ring: Promise<ResolvedDriveKeyRing>;
+		at: number;
+		/** How long a read may reuse it: a ring whose records it doesn't open all is checked again. */
+		reuseMs?: number;
+	}
+>();
 
 /**
  * How long a write trusts the drive's records as last read. Reads trust them for the whole process; a
@@ -409,22 +419,30 @@ function resolveFromRecords(
 	params = { ...params, ignoredRecords: new Set(params.ignoredRecords ?? NO_IGNORED) };
 	const id = resolvedId(params);
 	const held = resolved.get(id);
-	if (held && Date.now() - held.at <= maxAgeMs) return held.ring;
+	if (held && Date.now() - held.at <= Math.min(maxAgeMs, held.reuseMs ?? Infinity)) return held.ring;
+	const entry: { ring: Promise<ResolvedDriveKeyRing>; at: number; reuseMs?: number } = {
+		ring: Promise.resolve() as never,
+		at: Date.now()
+	};
 	const ring = fetchDriveKeyRecords(params.gatewayApi, params.driveId, params.owner, params.ignoredRecords).then(
 		async (fetched) => {
 			const records = withoutIgnored(fetched, params.ignoredRecords);
 			const first = ringFromRecords(params.driveId, driveKey.keyData, records);
 			if (first.unopenedTxIds.length === 0) return first;
+			// Whether a record is an orphan changes with time and with what the chain shows: never kept long
+			entry.reuseMs = WRITE_RECORDS_MAX_AGE_MS;
 			// A record the key doesn't open may be an orphan: a change given up, which counts for nothing
 			const live = await withoutOrphanedRecords({
 				...params,
 				records,
 				held: (keyId) => first.ring.byId(keyId) !== undefined
 			});
-			return live.length === records.length ? first : ringFromRecords(params.driveId, driveKey.keyData, live);
+			if (live.length === records.length) return first;
+			const orphanedTxIds = records.filter((r) => !live.includes(r)).map((r) => r.txId);
+			return { ...ringFromRecords(params.driveId, driveKey.keyData, live), orphanedTxIds };
 		}
 	);
-	const entry = { ring, at: Date.now() };
+	entry.ring = ring;
 	// A failed read is not remembered: the next one tries again.
 	ring.catch(() => {
 		if (resolved.get(id) === entry) resolved.delete(id);
@@ -479,14 +497,21 @@ export async function driveKeyForWriting(params: {
 }): Promise<RingDriveKey> {
 	const { driveKey } = params;
 	const ignored = params.ignoredRecords ?? NO_IGNORED;
-	// A ring that already lacks a key on the drive stays behind, whatever a lagging gateway says now,
-	// unless every record it lacks was named to ignore
-	if (
-		driveKey instanceof RingDriveKey &&
-		!driveKey.whole &&
-		!(driveKey.unopenedTxIds.length > 0 && driveKey.unopenedTxIds.every((id) => ignored.has(id)))
-	) {
-		throw new DriveKeyOutdatedError(params.driveId, driveKey.unopenedTxIds);
+	// A ring that already lacks a key on the drive stays behind, whatever a lagging gateway says now, unless
+	// every record it lacks was named to ignore, or is listed still and found to be an orphan. A gateway that
+	// no longer lists a record is no evidence it was given up.
+	if (driveKey instanceof RingDriveKey && !driveKey.whole) {
+		const lacking = driveKey.unopenedTxIds.filter((id) => !ignored.has(id));
+		const orphaned =
+			lacking.length === 0
+				? []
+				: await resolveFromRecords(params, WRITE_RECORDS_MAX_AGE_MS).then(
+						(r) => r.orphanedTxIds ?? [],
+						() => []
+					);
+		if (driveKey.unopenedTxIds.length === 0 || !lacking.every((id) => orphaned.includes(id))) {
+			throw new DriveKeyOutdatedError(params.driveId, driveKey.unopenedTxIds);
+		}
 	}
 	// Every write checks the records as of the last minute, a ring already resolved included: it is
 	// checked by its newest key, which a password changed elsewhere since leaves behind.

@@ -14,8 +14,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   now follows ArweaveFS.md, "Orphaned records": a record is left out when its key is not one the password or
   key given opens, every record of that key was mined over an hour ago, and no drive entity the owner posted
   names the key. Before, the drive was read-only, and the current password was told to use a new password
-  that never took effect. The check is made each time records are read and never stored, and nothing is
-  left out when the gateway can't be asked. It applies to the key ring, to `getPrivateDriveKey`, and to the
+  that never took effect. The check is never stored: a read reuses it for a minute at most, and nothing is
+  left out when the gateway can't be asked. A key read while the change was in progress writes once the
+  record, still listed, is found to be an orphan; a gateway that stops listing it doesn't release it. It applies to the key ring, to `getPrivateDriveKey`, and to the
   web build's check for password changes. `ignoreDriveKeyRecords` is still there for any other record.
 - **Downloading a public file that is an Arweave manifest saves the manifest.** Public file data is now read
   from `/raw/<txId>`. At `/<txId>` a gateway serves the page a manifest points to, so the saved file was that

@@ -182,7 +182,16 @@ describe('orphaned drive-key records', () => {
 	});
 
 	describe('reading and writing a drive', () => {
-		beforeEach(() => stub(Date, 'now').returns(now));
+		let clock: number;
+		beforeEach(() => {
+			clock = now;
+			stub(Date, 'now').callsFake(() => clock);
+		});
+		const refusal = (p: Promise<unknown>) =>
+			p.then(
+				() => undefined,
+				(e) => e
+			);
 
 		it('the original key writes a drive whose only change was given up', async () => {
 			gatewayHas([record(lost, [k0], hoursAgo(2))]);
@@ -219,6 +228,62 @@ describe('orphaned drive-key records', () => {
 			);
 			expect(error).to.be.instanceOf(DriveKeyOutdatedError);
 			expect((error as DriveKeyOutdatedError).unopenedTxIds).to.deep.equal([`record-${k1Id}`]);
+		});
+
+		it('a later read checks again: a record that comes of age is left out', async () => {
+			gatewayHas([record(lost, [k0], hoursAgo(0.5))]);
+			expect((await driveKeyForReading({ gatewayApi, driveId, owner, driveKey: asDriveKey(k0) })).whole).to.be
+				.false;
+			clock += ORPHANED_RECORD_MIN_AGE_MS;
+			expect((await driveKeyForReading({ gatewayApi, driveId, owner, driveKey: asDriveKey(k0) })).whole).to.be
+				.true;
+		});
+
+		it('a failed check is not kept: once the gateway answers, the record is left out', async () => {
+			gatewayHas([record(lost, [k0], hoursAgo(2))]);
+			driveQueryFails = true;
+			expect((await driveKeyForReading({ gatewayApi, driveId, owner, driveKey: asDriveKey(k0) })).whole).to.be
+				.false;
+			driveQueryFails = false;
+			clock += 61_000;
+			expect((await driveKeyForReading({ gatewayApi, driveId, owner, driveKey: asDriveKey(k0) })).whole).to.be
+				.true;
+		});
+
+		describe('a key read while the change was in progress', () => {
+			let reading: Awaited<ReturnType<typeof driveKeyForReading>>;
+			beforeEach(async () => {
+				gatewayHas([record(lost, [k0], hoursAgo(0.5))]);
+				reading = await driveKeyForReading({ gatewayApi, driveId, owner, driveKey: asDriveKey(k0) });
+				expect(reading.whole).to.be.false;
+				clock += ORPHANED_RECORD_MIN_AGE_MS;
+			});
+
+			it('writes once the record is listed still and found to be an orphan', async () => {
+				const writing = await driveKeyForWriting({ gatewayApi, driveId, owner, driveKey: reading });
+				expect(writing.ring.current.id).to.equal(ORIGINAL_DRIVE_KEY_ID);
+			});
+
+			it('stays refused when a gateway no longer lists the record', async () => {
+				gatewayHas([]);
+				expect(
+					await refusal(driveKeyForWriting({ gatewayApi, driveId, owner, driveKey: reading }))
+				).to.be.instanceOf(DriveKeyOutdatedError);
+			});
+
+			it('stays refused when the chain can’t be asked', async () => {
+				driveQueryFails = true;
+				expect(
+					await refusal(driveKeyForWriting({ gatewayApi, driveId, owner, driveKey: reading }))
+				).to.be.instanceOf(DriveKeyOutdatedError);
+			});
+
+			it('stays refused when the change turns out finished', async () => {
+				namedByDriveEntities = [lostId];
+				expect(
+					await refusal(driveKeyForWriting({ gatewayApi, driveId, owner, driveKey: reading }))
+				).to.be.instanceOf(DriveKeyOutdatedError);
+			});
 		});
 
 		it('keeps the record when the chain can’t be asked whether its key is in use', async () => {
