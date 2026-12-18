@@ -363,6 +363,25 @@ describe('orphaned drive-key records', () => {
 				expect((error as DriveKeyOutdatedError).unopenedTxIds).to.deep.equal([`record-${lostId}`]);
 			});
 
+			it('is refused when a gateway stops listing the record within the minute after a write', async () => {
+				await driveKeyForWriting({ gatewayApi, driveId, owner, driveKey: reading });
+				gatewayHas([]);
+				clock += 1_000;
+				const error = await refusal(driveKeyForWriting({ gatewayApi, driveId, owner, driveKey: reading }));
+				expect(error).to.be.instanceOf(DriveKeyOutdatedError);
+			});
+
+			it('a plain key reads the listing again before orphans from the last minute let it write', async () => {
+				const listings = () =>
+					gqlRequest.getCalls().filter((c) => (c.args[0] as { query: string }).query.includes('"drive-key"'))
+						.length;
+				await driveKeyForReading({ gatewayApi, driveId, owner, driveKey: asDriveKey(k0) });
+				const before = listings();
+				clock += 1_000;
+				await driveKeyForWriting({ gatewayApi, driveId, owner, driveKey: asDriveKey(k0) });
+				expect(listings() - before).to.equal(1);
+			});
+
 			it('is refused when the change turns out finished', async () => {
 				namedByDriveEntities = [lostId];
 				expect(
