@@ -363,10 +363,9 @@ describe('orphaned drive-key records', () => {
 				expect((error as DriveKeyOutdatedError).unopenedTxIds).to.deep.equal([`record-${lostId}`]);
 			});
 
-			it('is refused when a gateway stops listing the record within the minute after a write', async () => {
+			it('is refused when a gateway stops listing the record right after a write, in the same millisecond', async () => {
 				await driveKeyForWriting({ gatewayApi, driveId, owner, driveKey: reading });
 				gatewayHas([]);
-				clock += 1_000;
 				const error = await refusal(driveKeyForWriting({ gatewayApi, driveId, owner, driveKey: reading }));
 				expect(error).to.be.instanceOf(DriveKeyOutdatedError);
 			});
@@ -380,6 +379,24 @@ describe('orphaned drive-key records', () => {
 				clock += 1_000;
 				await driveKeyForWriting({ gatewayApi, driveId, owner, driveKey: asDriveKey(k0) });
 				expect(listings() - before).to.equal(1);
+			});
+
+			it('a plain key is refused when the gateway stops listing orphans it was let through by a minute ago', async () => {
+				await driveKeyForWriting({ gatewayApi, driveId, owner, driveKey: asDriveKey(k0) });
+				gatewayHas([]);
+				clock += 1_000;
+				const error = await refusal(
+					driveKeyForWriting({ gatewayApi, driveId, owner, driveKey: asDriveKey(k0) })
+				);
+				expect(error).to.be.instanceOf(DriveKeyOutdatedError);
+				expect((error as DriveKeyOutdatedError).unopenedTxIds).to.deep.equal([`record-${lostId}`]);
+			});
+
+			it('gets the gateway’s error, not a password change, when the records can’t be listed', async () => {
+				gqlRequest.rejects(new Error('listing down'));
+				const error = await refusal(driveKeyForWriting({ gatewayApi, driveId, owner, driveKey: reading }));
+				expect(error).not.to.be.instanceOf(DriveKeyOutdatedError);
+				expect((error as Error).message).to.equal('listing down');
 			});
 
 			it('is refused when the change turns out finished', async () => {

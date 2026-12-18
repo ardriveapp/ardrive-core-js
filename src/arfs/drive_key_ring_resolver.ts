@@ -468,7 +468,10 @@ async function ringFromListing(
 	return { resolved: { ...ringFromRecords(params.driveId, key, live), orphanedTxIds }, orphansChecked: true };
 }
 
-/** The ring the drive's records make with `driveKey`'s key bytes, read again once older than `maxAgeMs`. */
+/**
+ * The ring the drive's records make with `driveKey`'s key bytes, read again once older than `maxAgeMs`. A
+ * `maxAgeMs` of 0 always reads them now: nothing cached stands in, from the same millisecond or still in flight.
+ */
 function resolveFromRecords(
 	params: {
 		gatewayApi: GatewayAPI;
@@ -483,7 +486,9 @@ function resolveFromRecords(
 	params = { ...params, ignoredRecords: new Set(params.ignoredRecords ?? NO_IGNORED) };
 	const id = resolvedId(params);
 	const held = resolved.get(id);
-	if (held && Date.now() - held.at <= Math.min(maxAgeMs, held.reuseMs ?? Infinity)) return held.ring;
+	if (held && maxAgeMs > 0 && Date.now() - held.at <= Math.min(maxAgeMs, held.reuseMs ?? Infinity)) {
+		return held.ring;
+	}
 	const entry: { ring: Promise<ResolvedDriveKeyRing>; at: number; reuseMs?: number } = {
 		ring: Promise.resolve() as never,
 		at: Date.now()
@@ -564,8 +569,13 @@ export async function driveKeyForWriting(params: {
 		const seen = [...driveKey.unopenedTxIds, ...driveKey.orphanedTxIds];
 		const lacking = seen.filter((id) => !ignored.has(id));
 		if (lacking.length > 0) {
-			// Read now, not from the last minute: a record the gateway stopped listing since is no orphan
-			checked = await resolveFromRecords(params, 0).catch(() => undefined);
+			// Read now, not from the last minute: a record the gateway stopped listing since is no orphan.
+			// A ring that lacks a key is refused as outdated whatever the gateway says; a whole one that only
+			// remembers orphans may still be current, so a listing that fails is the error it gets
+			checked = await resolveFromRecords(params, 0).catch((error) => {
+				if (driveKey.whole) throw error;
+				return undefined;
+			});
 		}
 		const orphaned = checked?.orphanedTxIds ?? [];
 		const unexplained = !driveKey.whole && driveKey.unopenedTxIds.length === 0;
@@ -576,8 +586,16 @@ export async function driveKeyForWriting(params: {
 	// Every write checks the records as of the last minute, a ring already resolved included: it is
 	// checked by its newest key, which a password changed elsewhere since leaves behind.
 	let final = checked ?? (await resolveFromRecords(params, WRITE_RECORDS_MAX_AGE_MS));
-	// Orphans found in a listing from the last minute are found again in one read now before they let a write through
-	if (!checked && (final.orphanedTxIds?.length ?? 0) > 0) final = await resolveFromRecords(params, 0);
+	// Orphans found in a listing from the last minute are found again in one read now before they let a write
+	// through: each listed still and an orphan still, as a key that remembers them is held to
+	const earlier = checked ? [] : (final.orphanedTxIds ?? []);
+	if (earlier.length > 0) {
+		final = await resolveFromRecords(params, 0);
+		const orphanedNow = final.orphanedTxIds ?? [];
+		if (!earlier.every((id) => orphanedNow.includes(id))) {
+			throw new DriveKeyOutdatedError(params.driveId, [...earlier]);
+		}
+	}
 	const { ring, whole, outdated, unopenedTxIds } = final;
 	if (outdated || !whole || (driveKey instanceof RingDriveKey && ring.current.id !== driveKey.ring.current.id)) {
 		throw new DriveKeyOutdatedError(params.driveId, unopenedTxIds);
