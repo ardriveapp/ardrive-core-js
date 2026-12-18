@@ -340,6 +340,41 @@ describe('orphaned drive-key records', () => {
 			expect(reading.ring.current.id).to.equal(k1Id);
 		});
 
+		describe('a key read after the change was given up', () => {
+			let reading: Awaited<ReturnType<typeof driveKeyForReading>>;
+			beforeEach(async () => {
+				gatewayHas([record(lost, [k0], hoursAgo(2))]);
+				reading = await driveKeyForReading({ gatewayApi, driveId, owner, driveKey: asDriveKey(k0) });
+				expect(reading.whole).to.be.true;
+				expect(reading.orphanedTxIds).to.deep.equal([`record-${lostId}`]);
+				clock += 61_000;
+			});
+
+			it('writes while the record is listed still and found to be an orphan', async () => {
+				const writing = await driveKeyForWriting({ gatewayApi, driveId, owner, driveKey: reading });
+				expect(writing.ring.current.id).to.equal(ORIGINAL_DRIVE_KEY_ID);
+				expect(writing.orphanedTxIds).to.deep.equal([`record-${lostId}`]);
+			});
+
+			it('is refused when a gateway no longer lists the record', async () => {
+				gatewayHas([]);
+				const error = await refusal(driveKeyForWriting({ gatewayApi, driveId, owner, driveKey: reading }));
+				expect(error).to.be.instanceOf(DriveKeyOutdatedError);
+				expect((error as DriveKeyOutdatedError).unopenedTxIds).to.deep.equal([`record-${lostId}`]);
+			});
+
+			it('is refused when the change turns out finished', async () => {
+				namedByDriveEntities = [lostId];
+				expect(
+					await refusal(driveKeyForWriting({ gatewayApi, driveId, owner, driveKey: reading }))
+				).to.be.instanceOf(DriveKeyOutdatedError);
+			});
+
+			it('keeps what it saw when its derivation changes', () => {
+				expect(reading.withDriveKeyDerivation('argon2id-v1').orphanedTxIds).to.deep.equal([`record-${lostId}`]);
+			});
+		});
+
 		describe('a key read while the change was in progress', () => {
 			let reading: Awaited<ReturnType<typeof driveKeyForReading>>;
 			beforeEach(async () => {

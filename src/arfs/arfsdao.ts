@@ -219,7 +219,7 @@ import { DriveSignatureInfo, DriveSignatureType } from '../types/types';
 import { errorMessage } from '../utils/error_message';
 import { parseDriveSignatureType } from '../utils/common_browser';
 import { openDriveWithPassword } from './drive_key_candidates';
-import { DRIVE_KEY_ID_TAG, driveKeyIdOf } from './drive_key_versions';
+import { DRIVE_KEY_ID_TAG, DriveKeyRing, driveKeyIdOf } from './drive_key_versions';
 import {
 	DriveKeyOutdatedError,
 	DrivePasswordChangedError,
@@ -2435,18 +2435,21 @@ export class ArFSDAO extends ArFSDAOAnonymous implements IArFSDAO {
 			// The newest drive entity, read above, names a key in use: its records stay, whatever the lookup says
 			inUse: [tag(DRIVE_KEY_ID_TAG)]
 		});
+		// Kept on the key: a write checks them again, and refuses if any is no longer listed as given up
+		const orphaned = fetched.filter((r) => !records.includes(r)).map((r) => r.txId);
 		if (ringKey) {
 			// Records it doesn't open (another password's, or junk) don't stop it reading: the key is not
 			// whole, so writes refuse until the user opens or ignores them (ArweaveFS.md, "Rules for a reader")
 			const unopened = ringKey.unopenedTxIds.filter((id) => records.some((r) => r.txId === id));
-			return unopened.length === ringKey.unopenedTxIds.length
+			return orphaned.length === 0
 				? ringKey
 				: new RingDriveKey(
 						ringKey.ring,
 						unopened.length === 0,
 						getDriveSignatureType(ringKey),
 						getDriveKeyDerivation(ringKey),
-						unopened
+						unopened,
+						orphaned
 					);
 		}
 
@@ -2500,6 +2503,16 @@ export class ArFSDAO extends ArFSDAOAnonymous implements IArFSDAO {
 				`${driveId}`,
 				opened.driveKey,
 				records.map((r) => r.txId)
+			);
+		}
+		if (orphaned.length > 0) {
+			return new RingDriveKey(
+				DriveKeyRing.original(opened.driveKey.keyData),
+				true,
+				getDriveSignatureType(opened.driveKey),
+				getDriveKeyDerivation(opened.driveKey),
+				[],
+				orphaned
 			);
 		}
 		return opened.driveKey;

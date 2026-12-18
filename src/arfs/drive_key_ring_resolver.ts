@@ -50,14 +50,26 @@ export class RingDriveKey extends VersionedDriveKey {
 		 * The transactions of the drive's `drive-key` records whose key is not on the ring: another password's,
 		 * or junk. While there are any the drive is read-only, until the user opens them or names them to ignore.
 		 */
-		readonly unopenedTxIds: readonly string[] = []
+		readonly unopenedTxIds: readonly string[] = [],
+		/**
+		 * The drive's `drive-key` records left out as orphans when this key was read (ArweaveFS.md, "Orphaned
+		 * records"). A write checks them again: each must be listed still and found to be an orphan.
+		 */
+		readonly orphanedTxIds: readonly string[] = []
 	) {
 		super(Buffer.from(ring.current.bytes), driveSignatureType, driveKeyDerivation);
 	}
 
 	/** Keeps the ring: a drive entity written with this key still names the key it is encrypted with. */
 	override withDriveKeyDerivation(derivation: string): RingDriveKey {
-		return new RingDriveKey(this.ring, this.whole, this.driveSignatureType, derivation, this.unopenedTxIds);
+		return new RingDriveKey(
+			this.ring,
+			this.whole,
+			this.driveSignatureType,
+			derivation,
+			this.unopenedTxIds,
+			this.orphanedTxIds
+		);
 	}
 }
 
@@ -507,13 +519,14 @@ export async function driveKeyForReading(params: {
 }): Promise<RingDriveKey> {
 	const { driveKey } = params;
 	if (driveKey instanceof RingDriveKey) return driveKey;
-	const { ring, whole, unopenedTxIds } = await resolveDriveKeyRing(params);
+	const { ring, whole, unopenedTxIds, orphanedTxIds } = await resolveDriveKeyRing(params);
 	return new RingDriveKey(
 		ring,
 		whole,
 		getDriveSignatureType(driveKey),
 		getDriveKeyDerivation(driveKey),
-		unopenedTxIds
+		unopenedTxIds,
+		orphanedTxIds
 	);
 }
 
@@ -544,15 +557,19 @@ export async function driveKeyForWriting(params: {
 	// no longer lists a record is no evidence it was given up.
 	// The orphans are found in the same listing the checks below read, so a later listing that leaves a
 	// record out can't stand in for the one that found it given up.
+	// A key that was read leaving records out as orphans holds them to the same test: what it saw of the
+	// drive stands until this listing shows each one given up still.
 	let checked: ResolvedDriveKeyRing | undefined;
-	if (driveKey instanceof RingDriveKey && !driveKey.whole) {
-		const lacking = driveKey.unopenedTxIds.filter((id) => !ignored.has(id));
+	if (driveKey instanceof RingDriveKey && (!driveKey.whole || driveKey.orphanedTxIds.length > 0)) {
+		const seen = [...driveKey.unopenedTxIds, ...driveKey.orphanedTxIds];
+		const lacking = seen.filter((id) => !ignored.has(id));
 		if (lacking.length > 0) {
 			checked = await resolveFromRecords(params, WRITE_RECORDS_MAX_AGE_MS).catch(() => undefined);
 		}
 		const orphaned = checked?.orphanedTxIds ?? [];
-		if (driveKey.unopenedTxIds.length === 0 || !lacking.every((id) => orphaned.includes(id))) {
-			throw new DriveKeyOutdatedError(params.driveId, driveKey.unopenedTxIds);
+		const unexplained = !driveKey.whole && driveKey.unopenedTxIds.length === 0;
+		if (unexplained || !lacking.every((id) => orphaned.includes(id))) {
+			throw new DriveKeyOutdatedError(params.driveId, seen);
 		}
 	}
 	// Every write checks the records as of the last minute, a ring already resolved included: it is
@@ -566,7 +583,14 @@ export async function driveKeyForWriting(params: {
 	// takes no partial answer: it is the last word on whether the change was finished after all
 	const released = (final.orphanedTxIds?.length ?? 0) > 0;
 	await assertRingHasDriveEntityKey(params, ring, released);
-	return new RingDriveKey(ring, whole, getDriveSignatureType(driveKey), getDriveKeyDerivation(driveKey));
+	return new RingDriveKey(
+		ring,
+		whole,
+		getDriveSignatureType(driveKey),
+		getDriveKeyDerivation(driveKey),
+		[],
+		final.orphanedTxIds
+	);
 }
 
 /** A drive's newest entity names a key its records, as read, don't hold: they aren't indexed yet. */

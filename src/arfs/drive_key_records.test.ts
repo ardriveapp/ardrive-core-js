@@ -477,6 +477,27 @@ describe('drive-key records no password opens', function () {
 			expect(writing.keyData.equals(original)).to.be.true;
 		});
 
+		it('over an hour ago: a write is refused once the gateway no longer lists the record', async () => {
+			records = [minedHoursAgo(junkRecord(), 2)];
+			const key = await dao.getPrivateDriveKey(EID(driveId), password);
+			records = [];
+			expect(await thrown(() => dao.driveKeyForWriting(EID(driveId), key, ADDR(owner)))).to.be.instanceOf(
+				DriveKeyOutdatedError
+			);
+		});
+
+		it('beside a finished change: a write is refused once the gateway no longer lists the one given up', async () => {
+			const real = minedHoursAgo(realRecord(), 3);
+			records = [real, minedHoursAgo(junkRecord(), 2)];
+			latest = await driveNode(txId('drive-latest'), k1.bytes, keyId);
+			const key = (await dao.getPrivateDriveKey(EID(driveId), 'the new password')) as RingDriveKey;
+			expect(key.whole).to.be.true;
+			records = [real];
+			expect(await thrown(() => dao.driveKeyForWriting(EID(driveId), key, ADDR(owner)))).to.be.instanceOf(
+				DriveKeyOutdatedError
+			);
+		});
+
 		it('within the hour: the password is still told the password changed', async () => {
 			records = [minedHoursAgo(junkRecord(), 0.5)];
 			expect(await thrown(() => dao.getPrivateDriveKey(EID(driveId), password))).to.be.instanceOf(
