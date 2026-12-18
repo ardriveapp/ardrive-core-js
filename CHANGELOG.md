@@ -23,7 +23,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   out when the gateway can't be asked or reports an error beside its answer, nor when the drive's newest
   entity names the key. A key read while the change was in progress writes once the record, still listed,
   is found to be an orphan in the same listing the write checks; a gateway that stops listing it doesn't
-  release it. It applies to the key ring, to `getPrivateDriveKey`, and to the web build's check for
+  release it. Such a write asks the drive's newest entity afresh before it goes out, and what one
+  gateway showed is never reused for another. It applies to the key ring, to `getPrivateDriveKey`, and to the web build's check for
   password changes. `ignoreDriveKeyRecords` is still there for any other record.
 - **Downloading a public file that is an Arweave manifest saves the manifest.** Public file data is now read
   from `/raw/<txId>`. At `/<txId>` a gateway serves the page a manifest points to, so the saved file was that
