@@ -549,6 +549,26 @@ describe('drive-key records no password opens', function () {
 			});
 		});
 
+		it('the original key a password-changed error carries remembers the records left out', async () => {
+			const old = recordNode('junk-old', driveId, owner);
+			data.set(old.id, randomBytes(1040));
+			records = [minedHoursAgo(junkRecord(), 0.5), minedHoursAgo(old, 2)];
+			const e = (await thrown(() => dao.getPrivateDriveKey(EID(driveId), password))) as DrivePasswordChangedError;
+			expect(e).to.be.instanceOf(DrivePasswordChangedError);
+			expect((e.originalDriveKey as RingDriveKey).orphanedTxIds).to.deep.equal([old.id]);
+		});
+
+		it('the web build: a write is refused once the gateway no longer lists the record', async () => {
+			records = [minedHoursAgo(junkRecord(), 2)];
+			const web = new ArFSDAOAuthenticatedWeb(new ArweaveSigner(wallet.getPrivateKey()), gatewayApi);
+			const key = await web.getPrivateDriveKey(EID(driveId), password, ADDR(owner));
+			expect((key as RingDriveKey).orphanedTxIds).to.deep.equal([records[0].id]);
+			records = [];
+			expect(await thrown(() => web.driveKeyForWriting(EID(driveId), key, ADDR(owner)))).to.be.instanceOf(
+				DriveKeyOutdatedError
+			);
+		});
+
 		it('the web build opens the drive', async () => {
 			records = [minedHoursAgo(junkRecord(), 2)];
 			const web = new ArFSDAOAuthenticatedWeb(new ArweaveSigner(wallet.getPrivateKey()), gatewayApi);

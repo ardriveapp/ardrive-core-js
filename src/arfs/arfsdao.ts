@@ -2502,7 +2502,8 @@ export class ArFSDAO extends ArFSDAOAnonymous implements IArFSDAO {
 			throw new DrivePasswordChangedError(
 				`${driveId}`,
 				opened.driveKey,
-				records.map((r) => r.txId)
+				records.map((r) => r.txId),
+				orphaned
 			);
 		}
 		if (orphaned.length > 0) {

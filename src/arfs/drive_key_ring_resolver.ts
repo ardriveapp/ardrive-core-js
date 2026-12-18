@@ -781,7 +781,9 @@ export class DrivePasswordChangedError extends Error {
 		 * The drive's `drive-key` records, none of which the password opened. If they are not the user's own
 		 * password changes, the user can name them to ignore (`ignoreDriveKeyRecords`).
 		 */
-		readonly unopenedTxIds: readonly string[] = []
+		readonly unopenedTxIds: readonly string[] = [],
+		/** The records left out as orphans: a write with the original key checks them again. */
+		orphanedTxIds: readonly string[] = []
 	) {
 		super(`The password of drive ${driveId} was changed. Use the new password.`);
 		this.name = 'DrivePasswordChangedError';
@@ -795,7 +797,8 @@ export class DrivePasswordChangedError extends Error {
 					false,
 					getDriveSignatureType(originalDriveKey),
 					getDriveKeyDerivation(originalDriveKey),
-					unopenedTxIds
+					unopenedTxIds,
+					orphanedTxIds
 				)
 			);
 		}
