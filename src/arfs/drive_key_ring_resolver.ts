@@ -175,7 +175,22 @@ export function clearDriveKeyRingCache(): void {
  */
 const orphansSeen = new Map<string, Set<string>>();
 function orphansSeenId(params: { gatewayApi: GatewayAPI; owner: string; driveId: string }): string {
-	return `${gatewayIdOf(params.gatewayApi)}:${params.owner}:${params.driveId}`;
+	// A drive id in any case is the same drive
+	return `${gatewayIdOf(params.gatewayApi)}:${params.owner}:${params.driveId.toLowerCase()}`;
+}
+
+/**
+ * Keeps records found to be orphans for every later write through this gateway: see
+ * {@link withoutOrphanedRecords}'s `remember`.
+ */
+export function rememberOrphanedRecords(
+	params: { gatewayApi: GatewayAPI; owner: string; driveId: string },
+	txIds: readonly string[]
+): void {
+	if (txIds.length === 0) return;
+	const seen = orphansSeen.get(orphansSeenId(params)) ?? new Set<string>();
+	txIds.forEach((id) => seen.add(id));
+	orphansSeen.set(orphansSeenId(params), seen);
 }
 
 /** Which gateway answered: what one gateway showed is never taken for what another would. */
@@ -337,6 +352,12 @@ export async function withoutOrphanedRecords(params: {
 	inUse?: readonly (string | undefined)[];
 	/** Now, in ms since the epoch. */
 	now?: number;
+	/**
+	 * Whether to keep the orphans found for later writes, as soon as they are found: the default. A password
+	 * reader passes false and keeps them with {@link rememberOrphanedRecords} once the password is right,
+	 * since what a wrong password doesn't open is no evidence.
+	 */
+	remember?: boolean;
 }): Promise<DriveKeyRecordTx[]> {
 	const { records, held } = params;
 	const now = params.now ?? Date.now();
@@ -359,10 +380,13 @@ export async function withoutOrphanedRecords(params: {
 		return records;
 	}
 	if (orphans.size === 0) return records;
-	// Seen once, required by every later write through this gateway: whoever asked, a password reader included
-	const seen = orphansSeen.get(orphansSeenId(params)) ?? new Set<string>();
-	records.filter((r) => orphans.has(r.keyId)).forEach((r) => seen.add(r.txId));
-	orphansSeen.set(orphansSeenId(params), seen);
+	// Seen once, required by every later write through this gateway
+	if (params.remember ?? true) {
+		rememberOrphanedRecords(
+			params,
+			records.filter((r) => orphans.has(r.keyId)).map((r) => r.txId)
+		);
+	}
 	return records.filter((r) => !orphans.has(r.keyId));
 }
 

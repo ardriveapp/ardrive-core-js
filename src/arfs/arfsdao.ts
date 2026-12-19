@@ -228,7 +228,8 @@ import {
 	openWithDriveKey,
 	fetchDriveKeyRecords,
 	openDriveKeyRecordsWithPassword,
-	withoutOrphanedRecords
+	withoutOrphanedRecords,
+	rememberOrphanedRecords
 } from './drive_key_ring_resolver';
 import { DRIVE_KEY_ARGON2ID_V1 } from '../utils/drive_key_argon2id';
 import { EntityDecryptionError, InvalidFileStateException } from '../types/exceptions';
@@ -2433,11 +2434,16 @@ export class ArFSDAO extends ArFSDAOAnonymous implements IArFSDAO {
 			records: fetched,
 			held: (keyId) => ringKey?.ring.byId(keyId) !== undefined,
 			// The newest drive entity, read above, names a key in use: its records stay, whatever the lookup says
-			inUse: [tag(DRIVE_KEY_ID_TAG)]
+			inUse: [tag(DRIVE_KEY_ID_TAG)],
+			// Kept for later writes only once the password is found right, below
+			remember: false
 		});
 		// Kept on the key: a write checks them again, and refuses if any is no longer listed as given up
 		const orphaned = fetched.filter((r) => !records.includes(r)).map((r) => r.txId);
+		const orphanParams = { gatewayApi: this.gatewayApi, owner: `${owner}`, driveId: `${driveId}` };
 		if (ringKey) {
+			// The password opened a record: it is right
+			rememberOrphanedRecords(orphanParams, orphaned);
 			// Records it doesn't open (another password's, or junk) don't stop it reading: the key is not
 			// whole, so writes refuse until the user opens or ignores them (ArweaveFS.md, "Rules for a reader")
 			const unopened = ringKey.unopenedTxIds.filter((id) => records.some((r) => r.txId === id));
@@ -2496,6 +2502,7 @@ export class ArFSDAO extends ArFSDAOAnonymous implements IArFSDAO {
 		if (!opened) {
 			throw new Error('Incorrect password: it could not decrypt the target private drive!');
 		}
+		rememberOrphanedRecords(orphanParams, orphaned);
 		if (records.length > 0) {
 			// The password makes the original key but opens no record: it was changed. The original key
 			// reads what was written before the change and never writes.

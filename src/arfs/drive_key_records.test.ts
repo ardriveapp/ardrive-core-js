@@ -593,6 +593,27 @@ describe('drive-key records no password opens', function () {
 			);
 		});
 
+		it('a wrong password keeps nothing for later writes', async () => {
+			records = [minedHoursAgo(junkRecord(), 2)];
+			expect(await thrown(() => dao.getPrivateDriveKey(EID(driveId), 'not the password'))).to.be.instanceOf(
+				Error
+			);
+			records = [];
+			const key = await dao.getPrivateDriveKey(EID(driveId), password);
+			expect((await dao.driveKeyForWriting(EID(driveId), key, ADDR(owner))).keyData.equals(original)).to.be.true;
+		});
+
+		it('the web build: a wrong password keeps nothing for later writes', async () => {
+			records = [minedHoursAgo(junkRecord(), 2)];
+			const web = new ArFSDAOAuthenticatedWeb(new ArweaveSigner(wallet.getPrivateKey()), gatewayApi);
+			expect(
+				await thrown(() => web.getPrivateDriveKey(EID(driveId), 'not the password', ADDR(owner)))
+			).to.be.instanceOf(Error);
+			records = [];
+			const key = await web.getPrivateDriveKey(EID(driveId), password, ADDR(owner));
+			expect((await web.driveKeyForWriting(EID(driveId), key, ADDR(owner))).keyData.equals(original)).to.be.true;
+		});
+
 		it('the web build opens the drive', async () => {
 			records = [minedHoursAgo(junkRecord(), 2)];
 			const web = new ArFSDAOAuthenticatedWeb(new ArweaveSigner(wallet.getPrivateKey()), gatewayApi);

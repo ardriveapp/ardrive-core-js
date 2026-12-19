@@ -410,6 +410,15 @@ describe('orphaned drive-key records', () => {
 				expect(writing.ring.current.id).to.equal(ORIGINAL_DRIVE_KEY_ID);
 			});
 
+			it('a write naming the drive in capitals is refused too', async () => {
+				await driveKeyForWriting({ gatewayApi, driveId, owner, driveKey: asDriveKey(k0) });
+				gatewayHas([]);
+				const error = await refusal(
+					driveKeyForWriting({ gatewayApi, driveId: driveId.toUpperCase(), owner, driveKey: asDriveKey(k0) })
+				);
+				expect(error).to.be.instanceOf(DriveKeyOutdatedError);
+			});
+
 			it('gets the gateway’s error, not a password change, when the records can’t be listed', async () => {
 				gqlRequest.rejects(new Error('listing down'));
 				const error = await refusal(driveKeyForWriting({ gatewayApi, driveId, owner, driveKey: reading }));

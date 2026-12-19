@@ -43,7 +43,8 @@ import {
 	DriveKeyVersionsUnsupportedError,
 	RingDriveKey,
 	fetchDriveKeyRecords,
-	withoutOrphanedRecords
+	withoutOrphanedRecords,
+	rememberOrphanedRecords
 } from '../arfs/drive_key_ring_resolver';
 import { DRIVE_KEY_ID_TAG, DriveKeyRing } from '../arfs/drive_key_versions';
 import { getDriveKeyDerivation, getDriveSignatureType } from '../types/entity_key';
@@ -269,7 +270,9 @@ export class ArFSDAOAuthenticatedWeb extends ArFSDAOAuthenticatedBase {
 			records: fetched,
 			held: () => false,
 			// The newest drive entity, read above, names a key in use: its records stay, whatever the lookup says
-			inUse: [tag(DRIVE_KEY_ID_TAG)]
+			inUse: [tag(DRIVE_KEY_ID_TAG)],
+			// Kept for later writes only once the password is found right, below
+			remember: false
 		});
 		if (records.length > 0) {
 			throw new DriveKeyVersionsUnsupportedError(
@@ -298,6 +301,7 @@ export class ArFSDAOAuthenticatedWeb extends ArFSDAOAuthenticatedBase {
 		// Records left out as orphans stay on the key: a write checks them again, and refuses if any is no
 		// longer listed as given up, as the Node build's key does
 		const orphaned = fetched.map((r) => r.txId);
+		rememberOrphanedRecords({ gatewayApi: this.gatewayApi, owner: `${owner}`, driveId: `${driveId}` }, orphaned);
 		if (orphaned.length > 0) {
 			return new RingDriveKey(
 				DriveKeyRing.original(opened.driveKey.keyData),
