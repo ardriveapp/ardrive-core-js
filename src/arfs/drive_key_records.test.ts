@@ -569,6 +569,30 @@ describe('drive-key records no password opens', function () {
 			);
 		});
 
+		it('a write is refused even when the password is looked up again after the record went unlisted', async () => {
+			records = [minedHoursAgo(junkRecord(), 2)];
+			await dao.getPrivateDriveKey(EID(driveId), password);
+			records = [];
+			// The second lookup sees no records and returns the plain key: the first lookup's orphan still counts
+			const again = await dao.getPrivateDriveKey(EID(driveId), password);
+			expect(again).not.to.be.instanceOf(RingDriveKey);
+			expect(await thrown(() => dao.driveKeyForWriting(EID(driveId), again, ADDR(owner)))).to.be.instanceOf(
+				DriveKeyOutdatedError
+			);
+		});
+
+		it('the web build: the same, looked up again after the record went unlisted', async () => {
+			records = [minedHoursAgo(junkRecord(), 2)];
+			const web = new ArFSDAOAuthenticatedWeb(new ArweaveSigner(wallet.getPrivateKey()), gatewayApi);
+			await web.getPrivateDriveKey(EID(driveId), password, ADDR(owner));
+			records = [];
+			const again = await web.getPrivateDriveKey(EID(driveId), password, ADDR(owner));
+			expect(again).not.to.be.instanceOf(RingDriveKey);
+			expect(await thrown(() => web.driveKeyForWriting(EID(driveId), again, ADDR(owner)))).to.be.instanceOf(
+				DriveKeyOutdatedError
+			);
+		});
+
 		it('the web build opens the drive', async () => {
 			records = [minedHoursAgo(junkRecord(), 2)];
 			const web = new ArFSDAOAuthenticatedWeb(new ArweaveSigner(wallet.getPrivateKey()), gatewayApi);

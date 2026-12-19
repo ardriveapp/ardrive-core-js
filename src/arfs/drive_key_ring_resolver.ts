@@ -358,7 +358,12 @@ export async function withoutOrphanedRecords(params: {
 	} catch {
 		return records;
 	}
-	return orphans.size === 0 ? records : records.filter((r) => !orphans.has(r.keyId));
+	if (orphans.size === 0) return records;
+	// Seen once, required by every later write through this gateway: whoever asked, a password reader included
+	const seen = orphansSeen.get(orphansSeenId(params)) ?? new Set<string>();
+	records.filter((r) => orphans.has(r.keyId)).forEach((r) => seen.add(r.txId));
+	orphansSeen.set(orphansSeenId(params), seen);
+	return records.filter((r) => !orphans.has(r.keyId));
 }
 
 /**
@@ -478,9 +483,6 @@ async function ringFromListing(
 	});
 	if (live.length === records.length) return { resolved: first, orphansChecked: true };
 	const orphanedTxIds = records.filter((r) => !live.includes(r)).map((r) => r.txId);
-	const seen = orphansSeen.get(orphansSeenId(params)) ?? new Set<string>();
-	orphanedTxIds.forEach((id) => seen.add(id));
-	orphansSeen.set(orphansSeenId(params), seen);
 	return {
 		resolved: { ...ringFromRecords(params.driveId, key, live), orphanedTxIds, listedTxIds },
 		orphansChecked: true
