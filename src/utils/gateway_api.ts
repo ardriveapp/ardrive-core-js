@@ -186,9 +186,20 @@ export class GatewayAPI {
 		await this.postToEndpoint('tx', transaction);
 	}
 
-	public async gqlRequest(query: GQLQuery): Promise<GQLTransactionsResultInterface> {
+	/**
+	 * @param options.failOnErrors throw when the gateway reports any GraphQL error, even beside data: for a
+	 * caller that acts on what a result leaves out, where a partial result is not an answer
+	 */
+	public async gqlRequest(
+		query: GQLQuery,
+		options: { failOnErrors?: boolean } = {}
+	): Promise<GQLTransactionsResultInterface> {
 		try {
 			const { data } = await this.postToEndpoint<GQLResultInterface>('graphql', query);
+
+			if (options.failOnErrors && data.errors && data.errors.length > 0) {
+				throw new Error(`The gateway reported errors: ${data.errors.map((e) => e.message).join('; ')}`);
+			}
 
 			if (data.errors) {
 				data.errors.forEach((error) => {

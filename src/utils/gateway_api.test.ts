@@ -195,6 +195,31 @@ describe('GatewayAPI class', () => {
 	});
 
 	describe('gqlRequest method', () => {
+		describe('an answer with errors beside its data', () => {
+			const body = {
+				data: { transactions: { pageInfo: { hasNextPage: false }, edges: [] } },
+				errors: [{ message: 'partial result', path: [], locations: [] }]
+			};
+
+			it('is returned by default', async () => {
+				stub(axiosInstance, 'post').resolves({ status: 200, data: body });
+				const gatewayApi = new GatewayAPI({ gatewayUrl, axiosInstance });
+				expect((await gatewayApi.gqlRequest({} as any)).edges).to.deep.equal([]);
+			});
+
+			it('fails with failOnErrors: what it leaves out is unknown, not absent', async () => {
+				stub(axiosInstance, 'post').resolves({ status: 200, data: body });
+				const gatewayApi = new GatewayAPI({ gatewayUrl, axiosInstance });
+				let caught: Error | undefined;
+				try {
+					await gatewayApi.gqlRequest({} as any, { failOnErrors: true });
+				} catch (e) {
+					caught = e as Error;
+				}
+				expect(caught?.message).to.contain('partial result');
+			});
+		});
+
 		// (a) The ar.io ClickHouse row/byte read-limit error (TOO_MANY_ROWS, code 158)
 		// is permanent, so it must fail fast without exhausting the 8 default retries.
 		it('fails fast on a row-limit / TOO_MANY_ROWS error without exhausting retries and surfaces an actionable message', async () => {

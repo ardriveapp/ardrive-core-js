@@ -463,6 +463,165 @@ describe('drive-key records no password opens', function () {
 		});
 	});
 
+	// ArweaveFS.md, "Orphaned records": a change another client gave up leaves a record no password opens and no
+	// drive entity names. Once it is over an hour old it counts for nothing.
+	describe('a password change given up', () => {
+		const minedHoursAgo = (n: GQLNodeInterface, hours: number): GQLNodeInterface =>
+			({ ...n, block: { height: 1, timestamp: Math.floor((Date.now() - hours * 3_600_000) / 1000) } }) as never;
+
+		it('over an hour ago: the password opens the drive and writes, as if it never happened', async () => {
+			records = [minedHoursAgo(junkRecord(), 2)];
+			const key = await dao.getPrivateDriveKey(EID(driveId), password);
+			expect(key.keyData.equals(original)).to.be.true;
+			const writing = await dao.driveKeyForWriting(EID(driveId), key, ADDR(owner));
+			expect(writing.keyData.equals(original)).to.be.true;
+		});
+
+		it('over an hour ago: a write is refused once the gateway no longer lists the record', async () => {
+			records = [minedHoursAgo(junkRecord(), 2)];
+			const key = await dao.getPrivateDriveKey(EID(driveId), password);
+			records = [];
+			expect(await thrown(() => dao.driveKeyForWriting(EID(driveId), key, ADDR(owner)))).to.be.instanceOf(
+				DriveKeyOutdatedError
+			);
+		});
+
+		it('beside a finished change: a write is refused once the gateway no longer lists the one given up', async () => {
+			const real = minedHoursAgo(realRecord(), 3);
+			records = [real, minedHoursAgo(junkRecord(), 2)];
+			latest = await driveNode(txId('drive-latest'), k1.bytes, keyId);
+			const key = (await dao.getPrivateDriveKey(EID(driveId), 'the new password')) as RingDriveKey;
+			expect(key.whole).to.be.true;
+			records = [real];
+			expect(await thrown(() => dao.driveKeyForWriting(EID(driveId), key, ADDR(owner)))).to.be.instanceOf(
+				DriveKeyOutdatedError
+			);
+		});
+
+		it('within the hour: the password is still told the password changed', async () => {
+			records = [minedHoursAgo(junkRecord(), 0.5)];
+			expect(await thrown(() => dao.getPrivateDriveKey(EID(driveId), password))).to.be.instanceOf(
+				DrivePasswordChangedError
+			);
+		});
+
+		it('beside a finished change: the new password is whole, and writes', async () => {
+			records = [minedHoursAgo(realRecord(), 3), minedHoursAgo(junkRecord(), 2)];
+			latest = await driveNode(txId('drive-latest'), k1.bytes, keyId);
+			const key = (await dao.getPrivateDriveKey(EID(driveId), 'the new password')) as RingDriveKey;
+			expect(key.whole).to.be.true;
+			expect(key.unopenedTxIds).to.deep.equal([]);
+			const writing = (await dao.driveKeyForWriting(EID(driveId), key, ADDR(owner))) as RingDriveKey;
+			expect(writing.ring.current.id).to.equal(keyId);
+		});
+
+		it('a finished change is never taken for one given up: the old password is told it changed', async () => {
+			records = [minedHoursAgo(realRecord(), 3)];
+			latest = await driveNode(txId('drive-latest'), k1.bytes, keyId);
+			expect(await thrown(() => dao.getPrivateDriveKey(EID(driveId), password))).to.be.instanceOf(
+				DrivePasswordChangedError
+			);
+		});
+
+		describe('when the newest drive entity names the key but the lookup misses it', () => {
+			beforeEach(async () => {
+				records = [minedHoursAgo(realRecord(), 3)];
+				latest = await driveNode(txId('drive-latest'), k1.bytes, keyId);
+				(gatewayApi.gqlRequest as SinonStub).callsFake(async ({ query }: { query: string }) => {
+					if (query.includes('"drive-key"')) return page(records);
+					// The lookup by key id finds nothing: a gateway yet to index it
+					if (query.includes('"Drive-Key-Id"')) return page([]);
+					return page([query.includes('HEIGHT_ASC') ? first : latest]);
+				});
+			});
+
+			it('the old password is still told the password changed', async () => {
+				expect(await thrown(() => dao.getPrivateDriveKey(EID(driveId), password))).to.be.instanceOf(
+					DrivePasswordChangedError
+				);
+			});
+
+			it('the web build still says it can’t open a drive whose password changed', async () => {
+				const web = new ArFSDAOAuthenticatedWeb(new ArweaveSigner(wallet.getPrivateKey()), gatewayApi);
+				expect(
+					await thrown(() => web.getPrivateDriveKey(EID(driveId), password, ADDR(owner)))
+				).to.be.instanceOf(DriveKeyVersionsUnsupportedError);
+			});
+		});
+
+		it('the original key a password-changed error carries remembers the records left out', async () => {
+			const old = recordNode('junk-old', driveId, owner);
+			data.set(old.id, randomBytes(1040));
+			records = [minedHoursAgo(junkRecord(), 0.5), minedHoursAgo(old, 2)];
+			const e = (await thrown(() => dao.getPrivateDriveKey(EID(driveId), password))) as DrivePasswordChangedError;
+			expect(e).to.be.instanceOf(DrivePasswordChangedError);
+			expect((e.originalDriveKey as RingDriveKey).orphanedTxIds).to.deep.equal([old.id]);
+		});
+
+		it('the web build: a write is refused once the gateway no longer lists the record', async () => {
+			records = [minedHoursAgo(junkRecord(), 2)];
+			const web = new ArFSDAOAuthenticatedWeb(new ArweaveSigner(wallet.getPrivateKey()), gatewayApi);
+			const key = await web.getPrivateDriveKey(EID(driveId), password, ADDR(owner));
+			expect((key as RingDriveKey).orphanedTxIds).to.deep.equal([records[0].id]);
+			records = [];
+			expect(await thrown(() => web.driveKeyForWriting(EID(driveId), key, ADDR(owner)))).to.be.instanceOf(
+				DriveKeyOutdatedError
+			);
+		});
+
+		it('a write is refused even when the password is looked up again after the record went unlisted', async () => {
+			records = [minedHoursAgo(junkRecord(), 2)];
+			await dao.getPrivateDriveKey(EID(driveId), password);
+			records = [];
+			// The second lookup sees no records and returns the plain key: the first lookup's orphan still counts
+			const again = await dao.getPrivateDriveKey(EID(driveId), password);
+			expect(again).not.to.be.instanceOf(RingDriveKey);
+			expect(await thrown(() => dao.driveKeyForWriting(EID(driveId), again, ADDR(owner)))).to.be.instanceOf(
+				DriveKeyOutdatedError
+			);
+		});
+
+		it('the web build: the same, looked up again after the record went unlisted', async () => {
+			records = [minedHoursAgo(junkRecord(), 2)];
+			const web = new ArFSDAOAuthenticatedWeb(new ArweaveSigner(wallet.getPrivateKey()), gatewayApi);
+			await web.getPrivateDriveKey(EID(driveId), password, ADDR(owner));
+			records = [];
+			const again = await web.getPrivateDriveKey(EID(driveId), password, ADDR(owner));
+			expect(again).not.to.be.instanceOf(RingDriveKey);
+			expect(await thrown(() => web.driveKeyForWriting(EID(driveId), again, ADDR(owner)))).to.be.instanceOf(
+				DriveKeyOutdatedError
+			);
+		});
+
+		it('a wrong password keeps nothing for later writes', async () => {
+			records = [minedHoursAgo(junkRecord(), 2)];
+			expect(await thrown(() => dao.getPrivateDriveKey(EID(driveId), 'not the password'))).to.be.instanceOf(
+				Error
+			);
+			records = [];
+			const key = await dao.getPrivateDriveKey(EID(driveId), password);
+			expect((await dao.driveKeyForWriting(EID(driveId), key, ADDR(owner))).keyData.equals(original)).to.be.true;
+		});
+
+		it('the web build: a wrong password keeps nothing for later writes', async () => {
+			records = [minedHoursAgo(junkRecord(), 2)];
+			const web = new ArFSDAOAuthenticatedWeb(new ArweaveSigner(wallet.getPrivateKey()), gatewayApi);
+			expect(
+				await thrown(() => web.getPrivateDriveKey(EID(driveId), 'not the password', ADDR(owner)))
+			).to.be.instanceOf(Error);
+			records = [];
+			const key = await web.getPrivateDriveKey(EID(driveId), password, ADDR(owner));
+			expect((await web.driveKeyForWriting(EID(driveId), key, ADDR(owner))).keyData.equals(original)).to.be.true;
+		});
+
+		it('the web build opens the drive', async () => {
+			records = [minedHoursAgo(junkRecord(), 2)];
+			const web = new ArFSDAOAuthenticatedWeb(new ArweaveSigner(wallet.getPrivateKey()), gatewayApi);
+			const key = await web.getPrivateDriveKey(EID(driveId), password, ADDR(owner));
+			expect(key.keyData.equals(original)).to.be.true;
+		});
+	});
+
 	describe('the original key on DrivePasswordChangedError never reaches output', () => {
 		it('is in neither JSON nor inspect output, in any encoding, nor the message', async () => {
 			records = [junkRecord()];
