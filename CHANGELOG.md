@@ -25,7 +25,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   is found to be an orphan in the same listing the write checks; a gateway that stops listing it doesn't
   release it. A key read after a change was given up remembers its records (`RingDriveKey.orphanedTxIds`),
   and a write with it holds them to the same test. Such a write reads the records again, and finds each
-  record it was let through by still listed and an orphan still, whatever key it holds; a listing that
+  record it was let through by still listed and an orphan still, whatever key it holds. An orphan seen
+  once stays seen for the process, per gateway: every later write needs it listed still, until the user
+  ignores it; a listing that
   fails is the gateway's error, not a password change. It asks the drive's newest entity afresh too
   before it goes out, and what one gateway showed is never reused for another. It applies to the key ring, to `getPrivateDriveKey`, and to the web build's check for
   password changes. `ignoreDriveKeyRecords` is still there for any other record.

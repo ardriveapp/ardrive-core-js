@@ -390,6 +390,24 @@ describe('orphaned drive-key records', () => {
 				);
 				expect(error).to.be.instanceOf(DriveKeyOutdatedError);
 				expect((error as DriveKeyOutdatedError).unopenedTxIds).to.deep.equal([`record-${lostId}`]);
+				// The refused write's own listing doesn't let a retry through, nor does one read after the minute
+				expect(
+					await refusal(driveKeyForWriting({ gatewayApi, driveId, owner, driveKey: asDriveKey(k0) }))
+				).to.be.instanceOf(DriveKeyOutdatedError);
+				clock += 61_000;
+				expect(
+					await refusal(driveKeyForWriting({ gatewayApi, driveId, owner, driveKey: asDriveKey(k0) }))
+				).to.be.instanceOf(DriveKeyOutdatedError);
+				// Until the user names it to ignore
+				const ignoredRecords = new Set([`record-${lostId}`]);
+				const writing = await driveKeyForWriting({
+					gatewayApi,
+					driveId,
+					owner,
+					driveKey: asDriveKey(k0),
+					ignoredRecords
+				});
+				expect(writing.ring.current.id).to.equal(ORIGINAL_DRIVE_KEY_ID);
 			});
 
 			it('gets the gateway’s error, not a password change, when the records can’t be listed', async () => {

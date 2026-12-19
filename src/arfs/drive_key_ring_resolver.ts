@@ -133,6 +133,8 @@ export interface ResolvedDriveKeyRing {
 	readonly unopenedTxIds: readonly string[];
 	/** The records listed and left out as orphans (ArweaveFS.md, "Orphaned records"). */
 	readonly orphanedTxIds?: readonly string[];
+	/** Every record the listing it was made from held, but those the user named to ignore. */
+	readonly listedTxIds?: readonly string[];
 }
 
 /**
@@ -164,6 +166,16 @@ export const WRITE_RECORDS_MAX_AGE_MS = 60_000;
 export function clearDriveKeyRingCache(): void {
 	resolved.clear();
 	driveEntityKeyChecked.clear();
+	orphansSeen.clear();
+}
+
+/**
+ * Every record found to be an orphan, by gateway:owner:drive, for as long as the process runs. Unlike a
+ * resolved ring it never expires and nothing replaces it: a write holds each one to being listed still.
+ */
+const orphansSeen = new Map<string, Set<string>>();
+function orphansSeenId(params: { gatewayApi: GatewayAPI; owner: string; driveId: string }): string {
+	return `${gatewayIdOf(params.gatewayApi)}:${params.owner}:${params.driveId}`;
 }
 
 /** Which gateway answered: what one gateway showed is never taken for what another would. */
@@ -455,7 +467,8 @@ async function ringFromListing(
 ): Promise<{ resolved: ResolvedDriveKeyRing; orphansChecked: boolean }> {
 	const key = params.driveKey.keyData;
 	const records = withoutIgnored(fetched, params.ignoredRecords);
-	const first = ringFromRecords(params.driveId, key, records);
+	const listedTxIds = records.map((r) => r.txId);
+	const first = { ...ringFromRecords(params.driveId, key, records), listedTxIds };
 	if (first.unopenedTxIds.length === 0) return { resolved: first, orphansChecked: false };
 	// A record the key doesn't open may be an orphan: a change given up, which counts for nothing
 	const live = await withoutOrphanedRecords({
@@ -465,7 +478,13 @@ async function ringFromListing(
 	});
 	if (live.length === records.length) return { resolved: first, orphansChecked: true };
 	const orphanedTxIds = records.filter((r) => !live.includes(r)).map((r) => r.txId);
-	return { resolved: { ...ringFromRecords(params.driveId, key, live), orphanedTxIds }, orphansChecked: true };
+	const seen = orphansSeen.get(orphansSeenId(params)) ?? new Set<string>();
+	orphanedTxIds.forEach((id) => seen.add(id));
+	orphansSeen.set(orphansSeenId(params), seen);
+	return {
+		resolved: { ...ringFromRecords(params.driveId, key, live), orphanedTxIds, listedTxIds },
+		orphansChecked: true
+	};
 }
 
 /**
@@ -586,15 +605,15 @@ export async function driveKeyForWriting(params: {
 	// Every write checks the records as of the last minute, a ring already resolved included: it is
 	// checked by its newest key, which a password changed elsewhere since leaves behind.
 	let final = checked ?? (await resolveFromRecords(params, WRITE_RECORDS_MAX_AGE_MS));
-	// Orphans found in a listing from the last minute are found again in one read now before they let a write
-	// through: each listed still and an orphan still, as a key that remembers them is held to
-	const earlier = checked ? [] : (final.orphanedTxIds ?? []);
-	if (earlier.length > 0) {
-		final = await resolveFromRecords(params, 0);
-		const orphanedNow = final.orphanedTxIds ?? [];
-		if (!earlier.every((id) => orphanedNow.includes(id))) {
-			throw new DriveKeyOutdatedError(params.driveId, [...earlier]);
-		}
+	// Every orphan this process saw on the drive through this gateway stays found: each write reads the
+	// listing now and finds it listed still, until the user names it to ignore. A listing replaced or
+	// expired since, a refused write's own included, doesn't let one that went missing through
+	const required = [...(orphansSeen.get(orphansSeenId(params)) ?? [])].filter((id) => !ignored.has(id));
+	if (required.length > 0) {
+		if (!checked) final = await resolveFromRecords(params, 0);
+		const listed = final.listedTxIds ?? [];
+		const missing = required.filter((id) => !listed.includes(id));
+		if (missing.length > 0) throw new DriveKeyOutdatedError(params.driveId, missing);
 	}
 	const { ring, whole, outdated, unopenedTxIds } = final;
 	if (outdated || !whole || (driveKey instanceof RingDriveKey && ring.current.id !== driveKey.ring.current.id)) {
